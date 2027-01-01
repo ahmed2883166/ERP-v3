@@ -85,6 +85,7 @@ const BalanceSheetPage = lazy(() => import("./pages/Reports").then((m) => ({ def
 const IncomeStatementPage = lazy(() => import("./pages/Reports").then((m) => ({ default: m.IncomeStatementPage })));
 const SalesByCustomerPage = lazy(() => import("./pages/Reports").then((m) => ({ default: m.SalesByCustomerPage })));
 const SalesByPeriodPage = lazy(() => import("./pages/Reports").then((m) => ({ default: m.SalesByPeriodPage })));
+const SalesAnalysisPage = lazy(() => import("./pages/Reports").then((m) => ({ default: m.SalesAnalysisPage })));
 const SalesByProductPage = lazy(() => import("./pages/Reports").then((m) => ({ default: m.SalesByProductPage })));
 const StockReportPage = lazy(() => import("./pages/Reports").then((m) => ({ default: m.StockReportPage })));
 const BatchReconciliationPage = lazy(() =>
@@ -1319,6 +1320,7 @@ export default function App() {
                   />
                   <Route path="/alerts" element={<AlertsPage />} />
                   <Route path="/alerts/tax-settings" element={<AlertsPage />} />
+                  <Route path="/reports/sales-analysis" element={<SalesAnalysisPage />} />
                   <Route path="/reports/sales-by-product" element={<SalesByProductPage />} />
                   <Route path="/reports/sales-by-customer" element={<SalesByCustomerPage />} />
                   <Route path="/reports/sales-by-period" element={<SalesByPeriodPage />} />

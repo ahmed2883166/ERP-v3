@@ -101,7 +101,9 @@ class ReportModuleGuardTests(TestCase):
         for url in (OWNER_PROFIT_URL, PROJECT_PROFIT_URL, SALES_BY_PRODUCT_URL):
             self.assertEqual(self._get(url).status_code, 200, url)
         paths = self._menu_paths()
-        for path in ("/reports/owner-profitability", "/reports/project-profitability", "/reports/sales-by-product"):
+        # «المبيعات حسب المنتج» اندمجت في «تحليل المبيعات» (١ يناير) وبقت
+        # هي بند قائمة المبيعات الوحيد؛ المسار القديم لسه بيرد 200 (فوق).
+        for path in ("/reports/owner-profitability", "/reports/project-profitability", "/reports/sales-analysis"):
             self.assertIn(path, paths)
 
     # ————— الحماية من تقرير جديد بلا إعلان —————

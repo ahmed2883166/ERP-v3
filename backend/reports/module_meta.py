@@ -70,29 +70,17 @@ MODULE_META = {
             "icon": "clock",
         },
         {
-            "key": "sales-by-product",
-            "label_ar": "المبيعات حسب المنتج",
-            "path": "/reports/sales-by-product",
+            "key": "sales-analysis",
+            "label_ar": "تحليل المبيعات",
+            "path": "/reports/sales-analysis",
             "activity": "retail",
             "module": "retail",
-            "icon": "box",
+            "icon": "chart",
         },
-        {
-            "key": "sales-by-customer",
-            "label_ar": "المبيعات حسب العميل",
-            "path": "/reports/sales-by-customer",
-            "activity": "retail",
-            "module": "retail",
-            "icon": "user",
-        },
-        {
-            "key": "sales-by-period",
-            "label_ar": "المبيعات حسب الفترة",
-            "path": "/reports/sales-by-period",
-            "activity": "retail",
-            "module": "retail",
-            "icon": "calendar",
-        },
+        # «المبيعات حسب المنتج/العميل/الفترة» ما بقوش شاشات مستقلة
+        # (١ يناير): الأرقام كلها في «تحليل المبيعات» — تجميع بالعميل
+        # أو المنتج أو الاثنين، بنفس الأعمدة وزيادة (التكلفة ومجمل الربح
+        # وعدد المستندات). المسارات القديمة باقية للروابط القديمة.
         {
             "key": "stock-report",
             "label_ar": "تقرير المخزون",

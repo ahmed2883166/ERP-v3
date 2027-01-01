@@ -34,9 +34,7 @@ class RecurringJournalTests(TestCase):
         self.rent = ChartOfAccount.objects.get(company=self.company, code="6300")
         # الطرف الدائن التزام لا خزينة: القيد المتكرر لا يمسّ النقد، وإلا
         # صادف حارس الرصيد السالب في التست بلا علاقة بالميزة.
-        self.cash = ChartOfAccount.objects.filter(
-            company=self.company, kind=ChartOfAccount.Kind.LIABILITY
-        ).first()
+        self.cash = ChartOfAccount.objects.filter(company=self.company, kind=ChartOfAccount.Kind.LIABILITY).first()
 
     def _template(self, **kwargs):
         template = RecurringJournalTemplate.objects.create(
@@ -74,9 +72,7 @@ class RecurringJournalTests(TestCase):
         generate_recurring_journals(today=datetime.date(2027, 2, 15), company=self.company)
         again = generate_recurring_journals(today=datetime.date(2027, 2, 15), company=self.company)
         self.assertEqual(again["created"], [])
-        self.assertEqual(
-            JournalEntry.objects.filter(company=self.company, source_type="recurring_template").count(), 2
-        )
+        self.assertEqual(JournalEntry.objects.filter(company=self.company, source_type="recurring_template").count(), 2)
 
     def test_auto_post_template_posts_the_entry(self):
         self._template(auto_post=True)

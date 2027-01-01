@@ -19,7 +19,7 @@ from accounting.services import (
     post_journal,
     reverse_journal,
     treasury_journal_is_effective,
-    unclassified_receipt_account,
+    unclassified_receipt_account_for_seeding,
 )
 from audit.services import log_action
 from core.confirmations import coerce_confirm_flag, negative_treasury_confirmed
@@ -673,7 +673,7 @@ def post_treasury_transaction(
     # الطريق» أصل، وكان القبض غير المصنّف يُقيَّد عليه دائنًا فيظهر
     # أصولًا سالبة بدل التزام (M-015).
     counterpart = counterpart_account or (
-        unclassified_receipt_account(company)
+        unclassified_receipt_account_for_seeding(company)
         if kind == TreasuryTransaction.Kind.RECEIPT
         else general_expense_account(company)
     )
@@ -829,7 +829,7 @@ def _execute_treasury_posting(
 
         assert_approval_gate(txn, FinancialApprovalRequest.DocType.TREASURY_MOVEMENT)
     counterpart = txn.counterpart_account or (
-        unclassified_receipt_account(company)
+        unclassified_receipt_account_for_seeding(company)
         if kind == TreasuryTransaction.Kind.RECEIPT
         else general_expense_account(company)
     )

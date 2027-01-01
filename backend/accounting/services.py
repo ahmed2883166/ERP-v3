@@ -1119,7 +1119,27 @@ def unrealized_fx_loss_account(company: Company) -> ChartOfAccount:
 
 def payroll_expense_account(company: Company) -> ChartOfAccount:
     """مصروف المرتبات: الربط إن وُجد، وإلا الكود القياسي 6200."""
+    return _control_account(company, "payroll_expense_account", PAYROLL_EXPENSE_CODE)
+
+
+def payroll_expense_account_for_seeding(company: Company) -> ChartOfAccount:
+    """مصروف المرتبات لمسار التجهيز: الربط إن وُجد، وإلا 6200 يُنشأ إن غاب."""
     return _control_account_or_create(company, "payroll_expense_account", PAYROLL_EXPENSE_CODE)
+
+
+def payroll_payable_account_for_seeding(company: Company) -> ChartOfAccount:
+    """صافي المرتبات المستحقة لمسار التجهيز: الربط إن وُجد، وإلا 2200 يُنشأ."""
+    return _control_account_or_create(company, "payroll_payable_account", PAYROLL_PAYABLE_CODE)
+
+
+def payroll_tax_payable_account_for_seeding(company: Company) -> ChartOfAccount:
+    """ضريبة كسب العمل لمسار التجهيز: الربط إن وُجد، وإلا 2110 يُنشأ."""
+    return _control_account_or_create(company, "payroll_tax_payable_account", PAYROLL_TAX_PAYABLE_CODE)
+
+
+def employee_loan_receivable_account_for_seeding(company: Company) -> ChartOfAccount:
+    """سلف الموظفين لمسار التجهيز: الربط إن وُجد، وإلا 1150 يُنشأ."""
+    return _control_account_or_create(company, "employee_loan_receivable_account", EMPLOYEE_LOAN_CODE)
 
 
 def payroll_payable_account(company: Company) -> ChartOfAccount:
@@ -1128,17 +1148,17 @@ def payroll_payable_account(company: Company) -> ChartOfAccount:
     الترحيل يقيّد الالتزام عليه، والسداد يقفل منه، وتسوية العهدة تحوّل
     الزيادة إليه — كلهم من نفس الحساب وإلا بقي الالتزام مقسومًا.
     """
-    return _control_account_or_create(company, "payroll_payable_account", PAYROLL_PAYABLE_CODE)
+    return _control_account(company, "payroll_payable_account", PAYROLL_PAYABLE_CODE)
 
 
 def payroll_tax_payable_account(company: Company) -> ChartOfAccount:
     """ضريبة كسب العمل المستحقة: الربط إن وُجد، وإلا الكود القياسي 2110."""
-    return _control_account_or_create(company, "payroll_tax_payable_account", PAYROLL_TAX_PAYABLE_CODE)
+    return _control_account(company, "payroll_tax_payable_account", PAYROLL_TAX_PAYABLE_CODE)
 
 
 def employee_loan_receivable_account(company: Company) -> ChartOfAccount:
     """سلف الموظفين (أصل): الربط إن وُجد، وإلا الكود القياسي 1150."""
-    return _control_account_or_create(company, "employee_loan_receivable_account", EMPLOYEE_LOAN_CODE)
+    return _control_account(company, "employee_loan_receivable_account", EMPLOYEE_LOAN_CODE)
 
 
 def opening_equity_account(company: Company) -> ChartOfAccount:
@@ -1213,6 +1233,16 @@ def unclassified_receipt_account(company: Company) -> ChartOfAccount:
     """القبض غير المصنّف: الربط إن وُجد، وإلا الكود القياسي 2190.
 
     التزام حتى يُصنَّف القبض — لا أصل، وإلا ظهرت أصول سالبة.
+    """
+    return _control_account(company, "unclassified_receipt_account", UNCLASSIFIED_RECEIPT_CODE)
+
+
+def unclassified_receipt_account_for_seeding(company: Company) -> ChartOfAccount:
+    """القبض غير المصنّف لمسار الترحيل: الربط إن وُجد، وإلا 2190 يُنشأ إن غاب.
+
+    2190 ليس في دليل كل بلد، ومساره القديم كان يُنشئه عند أول قبض غير مصنّف
+    (اختبار `test_receipt_creates_2190_on_a_company_chart_without_it` يحمي
+    ذلك). قراءة الربط تبقى صارمة في `unclassified_receipt_account`.
     """
     return _control_account_or_create(company, "unclassified_receipt_account", UNCLASSIFIED_RECEIPT_CODE)
 

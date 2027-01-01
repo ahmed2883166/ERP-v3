@@ -32,13 +32,15 @@ from accounting.services import (
     branch_line_q,
     employee_custody_account,
     employee_insurance_receivable_account,
-    employee_loan_receivable_account,
     employer_insurance_expense_account,
     general_expense_account,
     get_or_create_account,
     insurance_payable_account,
     insurance_payable_account_for_seeding,
-    payroll_expense_account,
+    employee_loan_receivable_account_for_seeding,
+    payroll_expense_account_for_seeding,
+    payroll_payable_account_for_seeding,
+    payroll_tax_payable_account_for_seeding,
     payroll_payable_account,
     payroll_tax_payable_account,
     post_journal,
@@ -2341,13 +2343,15 @@ PAYROLL_DEBT_ACCOUNT = "1157"
 def _payroll_accounts(company):
     """حسابات المرتبات — تُنشأ إن لم توجد (لشركات أُنشئت قبل إضافتها)."""
     return {
-        "expense": payroll_expense_account(company),
-        "payable": payroll_payable_account(company),
-        "tax_payable": payroll_tax_payable_account(company),
+        # مسار تجهيز: الربط يسبق، والكود القياسي يُنشأ إن غاب (شركات أُنشئت
+        # قبل إضافة الحساب لدليلها). الترحيل نفسه يبقى على القراءة الصارمة.
+        "expense": payroll_expense_account_for_seeding(company),
+        "payable": payroll_payable_account_for_seeding(company),
+        "tax_payable": payroll_tax_payable_account_for_seeding(company),
         # بذر الحساب عند غيابه يبقى كما في fields-a (insurance_payable_account_for_seeding).
         "insurance_payable": insurance_payable_account_for_seeding(company),
         "employer_insurance_expense": employer_insurance_expense_account(company),
-        "loan_receivable": employee_loan_receivable_account(company),
+        "loan_receivable": employee_loan_receivable_account_for_seeding(company),
         "insurance_receivable": employee_insurance_receivable_account(company),
         # HR-17: صافي المرتب السالب مديونية على الموظف، لا التزام سالب على الشركة.
         "employee_debt": get_or_create_account(company, PAYROLL_DEBT_ACCOUNT),

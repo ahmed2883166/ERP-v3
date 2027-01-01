@@ -195,6 +195,7 @@ const GoodsReceiptsPage = lazy(() => import("./pages/procurement/GoodsReceipts")
 const BranchPurchasePoliciesPage = lazy(() => import("./pages/procurement/BranchPurchasePolicies"));
 const RFQsPage = lazy(() => import("./pages/RFQs"));
 const ServiceContractsPage = lazy(() => import("./pages/services").then((m) => ({ default: m.ServiceContractsPage })));
+const ServiceDuesPage = lazy(() => import("./pages/services/dues").then((m) => ({ default: m.ServiceDuesPage })));
 const MenuItemsPage = lazy(() => import("./pages/Stubs").then((m) => ({ default: m.MenuItemsPage })));
 const RestaurantOrdersPage = lazy(() =>
   import("./pages/restaurant/RestaurantOrders").then((m) => ({ default: m.RestaurantOrdersPage })),
@@ -1555,6 +1556,7 @@ export default function App() {
                   <Route path="/parties" element={<PartiesPage />} />
                   <Route path="/services/contracts" element={<ServiceContractsPage />} />
                   <Route path="/services/contracts/new" element={<ServiceContractsPage />} />
+                  <Route path="/services/dues" element={<ServiceDuesPage />} />
                   <Route path="/services/orders" element={<ServiceOrdersPage />} />
                   <Route path="/services/orders/new" element={<ServiceOrdersPage />} />
                   <Route path="/services/reports" element={<ServiceReportsPage />} />

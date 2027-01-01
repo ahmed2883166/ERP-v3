@@ -82,7 +82,10 @@ function LedgerTable({ lines }: { lines: LedgerLine[] }) {
           <tr key={`${line.entry_id}-${line.date}`}>
             <td className="nowrap">{fmtDateDMY(line.date)}</td>
             <td>
-              {line.entry_number}
+              {/* رقم القيد يفتح القيد نفسه (بسطوره ومصدره) من شاشة القيود. */}
+              <Link className="entry-link" to={`/accounting/journals?open=${line.entry_id}`} title="فتح القيد">
+                {line.entry_number}
+              </Link>
               {line.entry_status === "REVERSED" ? " (معكوس)" : ""}
             </td>
             <td>{line.description || "—"}</td>
@@ -261,7 +264,10 @@ export function GeneralLedgerPage() {
                       <tr key={`${idx}-${line.entry_id}`}>
                         <td className="nowrap">{fmtDateDMY(line.date)}</td>
                         <td>
-                          {line.entry_number}
+                          {/* رقم القيد يفتح القيد بسطوره ومصدره من شاشة القيود. */}
+                          <Link className="entry-link" to={`/accounting/journals?open=${line.entry_id}`} title="فتح القيد">
+                            {line.entry_number}
+                          </Link>
                           {line.entry_status === "REVERSED" ? " (معكوس)" : ""}
                         </td>
                         <td>{line.description || "—"}</td>

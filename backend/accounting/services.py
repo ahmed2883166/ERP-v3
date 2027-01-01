@@ -4556,3 +4556,116 @@ def trial_balance(
             )
             agg["opening"] = (row["debit"] or Decimal("0")) - (row["credit"] or Decimal("0"))
     return _trial_balance_result(totals_by_account)
+
+
+def _recurring_occurrences(template, *, until):
+    import datetime as _dt
+
+    from .models import RecurringJournalTemplate
+
+    """تواريخ الاستحقاق للقالب من بدايته إلى تاريخ (شاملًا)، بلا تكرار.
+
+    الشهري: يوم الشهر المحدد (أو يوم البداية)، وإن لم يوجد ذلك اليوم في
+    الشهر يُستخدم آخر يوم فيه — قالب يوم ٣١ لا يختفي في فبراير.
+    الأسبوعي: يوم الأسبوع المحدد (أو يوم البداية).
+    """
+    import calendar as _calendar
+
+    start = template.start_date
+    end = min(until, template.end_date) if template.end_date else until
+    if end < start:
+        return []
+    dates = []
+    if template.frequency == RecurringJournalTemplate.Frequency.WEEKLY:
+        target = template.weekday if template.weekday is not None else start.weekday()
+        cursor = start
+        while cursor.weekday() != target:
+            cursor += _dt.timedelta(days=1)
+        while cursor <= end:
+            dates.append(cursor)
+            cursor += _dt.timedelta(days=7)
+    else:
+        day = template.day_of_month or start.day
+        year, month = start.year, start.month
+        while True:
+            last = _calendar.monthrange(year, month)[1]
+            candidate = _dt.date(year, month, min(day, last))
+            if candidate > end:
+                break
+            if candidate >= start:
+                dates.append(candidate)
+            year, month = (year + 1, 1) if month == 12 else (year, month + 1)
+    return dates
+
+
+def generate_recurring_journals(*, today=None, company=None, template_ids=None, dry_run=False):
+    """توليد قيود القوالب المتكررة المستحقة حتى تاريخ (ه١).
+
+    يعيد قائمة بما أُنشئ (أو ما كان سيُنشأ في المعاينة) وبما تُخطّي وسببه.
+    التوليد لا يكرر: `source_id` يحمل القالب والتاريخ، فيُتجاهل المستحق
+    الذي وُلّد قبل ذلك مهما تكرر التشغيل.
+    """
+    from .models import JournalEntry, RecurringJournalTemplate
+
+    day = today or timezone.localdate()
+    templates = RecurringJournalTemplate.objects.filter(is_active=True).select_related("company", "branch")
+    if company is not None:
+        templates = templates.filter(company=company)
+    if template_ids:
+        templates = templates.filter(pk__in=template_ids)
+
+    created, skipped = [], []
+    for template in templates:
+        lines = list(template.lines.select_related("account"))
+        debit = sum((line.amount for line in lines if line.side == line.Side.DEBIT), Decimal("0"))
+        credit = sum((line.amount for line in lines if line.side == line.Side.CREDIT), Decimal("0"))
+        if not lines or debit != credit or debit <= 0:
+            skipped.append(
+                {
+                    "template": template.pk,
+                    "name": template.name,
+                    "reason": "البنود غير متوازنة أو بلا مبالغ — لا يُولَّد قيد غير متوازن.",
+                }
+            )
+            continue
+        for due in _recurring_occurrences(template, until=day):
+            source_id = f"{template.pk}:{due.isoformat()}"
+            if JournalEntry.objects.filter(
+                company=template.company, source_type="recurring_template", source_id=source_id
+            ).exists():
+                continue
+            if dry_run:
+                created.append({"template": template.pk, "name": template.name, "date": due.isoformat()})
+                continue
+            entry = post_journal(
+                company=template.company,
+                branch=template.branch,
+                entry_date=due,
+                description=template.description or template.name,
+                lines=[
+                    {
+                        "account": line.account,
+                        "debit": line.amount if line.side == line.Side.DEBIT else Decimal("0"),
+                        "credit": line.amount if line.side == line.Side.CREDIT else Decimal("0"),
+                        "description": line.note,
+                    }
+                    for line in lines
+                ],
+                source_type="recurring_template",
+                source_id=source_id,
+                as_draft=not template.auto_post,
+                created_by=template.created_by,
+            )
+            template.last_generated_on = due
+            template.save(update_fields=["last_generated_on"])
+            created.append(
+                {
+                    "template": template.pk,
+                    "name": template.name,
+                    "date": due.isoformat(),
+                    "entry": entry.pk,
+                    "number": entry.number,
+                    "status": entry.status,
+                }
+            )
+    return {"created": created, "skipped": skipped}

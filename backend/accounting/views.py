@@ -3,6 +3,7 @@
 import datetime
 
 from core.document_guards import assert_not_treasury_linked
+from django.utils import timezone
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
 from rest_framework.filters import SearchFilter
@@ -34,16 +35,18 @@ from .journal_sources import (
     source_label,
     source_types_for_document,
 )
-from .models import ChartOfAccount, JournalEntry
+from .models import ChartOfAccount, JournalEntry, RecurringJournalTemplate
 from .opening import opening_entry_status, post_opening_entry
 from .serializers import (
     AccountingSettingsSerializer,
     ChartOfAccountSerializer,
     JournalCreateSerializer,
     JournalEntrySerializer,
+    RecurringJournalTemplateSerializer,
 )
 from .services import (
     accounting_settings,
+    generate_recurring_journals,
     journal_screen_reversal_allowed,
     post_draft_journal,
     post_journal,
@@ -874,3 +877,38 @@ class OpeningEntryView(APIView):
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(JournalEntrySerializer(entry).data, status=status.HTTP_201_CREATED)
+
+
+class RecurringJournalTemplateViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+    """قوالب القيود المتكررة (ه١): تعريف، وتوليد يدوي للمستحق.
+
+    التوليد الافتراضي مسودة يراجعها المحاسب ويُرحّلها؛ والقالب الذي يختار
+    «ترحيل تلقائي» يُرحَّل عند التوليد. التشغيل المتكرر لا يكرر قيدًا:
+    المفتاح هو (القالب، تاريخ الاستحقاق).
+    """
+
+    queryset = RecurringJournalTemplate.objects.prefetch_related("lines__account").all()
+    serializer_class = RecurringJournalTemplateSerializer
+    permission_map = {
+        "list": ("accounting", "view"),
+        "retrieve": ("accounting", "view"),
+        "create": ("accounting", "edit"),
+        "update": ("accounting", "edit"),
+        "partial_update": ("accounting", "edit"),
+        "destroy": ("accounting", "edit"),
+        "generate": ("accounting", "post"),
+    }
+
+    @action(detail=True, methods=["post"])
+    def generate(self, request, pk=None):
+        """توليد قيود هذا القالب المستحقة حتى تاريخ (أو اليوم)."""
+        template = self.get_object()
+        raw_date = request.data.get("date")
+        today = datetime.date.fromisoformat(raw_date) if raw_date else timezone.localdate()
+        result = generate_recurring_journals(
+            today=today,
+            company=self.get_company(),
+            template_ids=[template.pk],
+            dry_run=bool(request.data.get("dry_run")),
+        )
+        return Response(result)

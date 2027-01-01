@@ -1,9 +1,18 @@
+from decimal import Decimal
+
 from rest_framework import serializers
 
 from core.serializers import CompanyScopedRelatedFieldsMixin, DisplayNumberMixin
 
 from .journal_sources import document_type, resolve_source_numbers, resolve_source_partners, source_label
-from .models import AccountingSettings, ChartOfAccount, JournalEntry, JournalLine
+from .models import (
+    AccountingSettings,
+    ChartOfAccount,
+    JournalEntry,
+    JournalLine,
+    RecurringJournalTemplate,
+    RecurringJournalTemplateLine,
+)
 
 
 class ChartOfAccountSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
@@ -450,3 +459,70 @@ class JournalCreateSerializer(CompanyScopedRelatedFieldsMixin, serializers.Seria
     # مصدرًا نظاميًا (closing/revaluation/...) فيتجاوز قفل الإقرار
     # أو يُستبعد من قائمة الدخل (CF-01).
     lines = JournalLineInputSerializer(many=True)
+
+
+class RecurringJournalTemplateLineSerializer(serializers.ModelSerializer):
+    account_code = serializers.CharField(source="account.code", read_only=True)
+
+    class Meta:
+        model = RecurringJournalTemplateLine
+        fields = ["id", "account", "account_code", "side", "amount", "note"]
+
+
+class RecurringJournalTemplateSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    """قالب قيد متكرر ببنوده — البنود تُكتب مع القالب في طلب واحد."""
+
+    lines = RecurringJournalTemplateLineSerializer(many=True)
+    branch_name = serializers.CharField(source="branch.name", read_only=True)
+
+    class Meta:
+        model = RecurringJournalTemplate
+        fields = [
+            "id",
+            "company",
+            "branch",
+            "branch_name",
+            "name",
+            "description",
+            "frequency",
+            "start_date",
+            "end_date",
+            "day_of_month",
+            "weekday",
+            "auto_post",
+            "is_active",
+            "last_generated_on",
+            "lines",
+        ]
+        read_only_fields = ["last_generated_on"]
+
+    def validate_lines(self, lines):
+        debit = sum((line["amount"] for line in lines if line.get("side") == "debit"), Decimal("0"))
+        credit = sum((line["amount"] for line in lines if line.get("side") == "credit"), Decimal("0"))
+        if not lines:
+            raise serializers.ValidationError("القالب بلا بنود — أضف سطرًا مدينًا وآخر دائنًا.")
+        if debit != credit or debit <= 0:
+            raise serializers.ValidationError(
+                f"البنود غير متوازنة: مدين {debit} مقابل دائن {credit} — القيد المتكرر يُولَّد متوازنًا فقط."
+            )
+        return lines
+
+    def create(self, validated_data):
+        lines = validated_data.pop("lines", [])
+        template = RecurringJournalTemplate.objects.create(**validated_data)
+        RecurringJournalTemplateLine.objects.bulk_create(
+            [RecurringJournalTemplateLine(template=template, **line) for line in lines]
+        )
+        return template
+
+    def update(self, instance, validated_data):
+        lines = validated_data.pop("lines", None)
+        for field, value in validated_data.items():
+            setattr(instance, field, value)
+        instance.save()
+        if lines is not None:
+            instance.lines.all().delete()
+            RecurringJournalTemplateLine.objects.bulk_create(
+                [RecurringJournalTemplateLine(template=instance, **line) for line in lines]
+            )
+        return instance

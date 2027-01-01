@@ -5923,7 +5923,9 @@ def stock_ledger(
     keys = set(ledger_by_product_warehouse) | set(balance_totals)
     product_ids = {key[0] for key in keys}
     product_names = dict(Product.objects.filter(company=company, pk__in=product_ids).values_list("id", "name"))
-    warehouse_names = dict(Warehouse.objects.values_list("id", "name"))
+    # أسماء مخازن الشركة وحدها: بلا فلتر كانت تُقرأ أسماء مخازن شركات أخرى
+    # عند وجود صف مخزون بمخزن غير مخزن الشركة (بيانات قديمة أو خلل ربط).
+    warehouse_names = dict(Warehouse.objects.filter(company=company).values_list("id", "name"))
     mismatches = []
     for key in sorted(keys, key=lambda k: (k[0], k[1] or 0)):
         ledger_quantity = ledger_by_product_warehouse.get(key, Decimal("0"))

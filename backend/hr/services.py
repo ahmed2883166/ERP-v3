@@ -18,7 +18,7 @@ from datetime import date, timedelta
 from decimal import Decimal, InvalidOperation, ROUND_DOWN, ROUND_HALF_UP
 
 from django.core.exceptions import ValidationError
-from django.db import transaction
+from django.db import IntegrityError, transaction
 from django.db.models import Q, Sum
 from django.db.models.functions import Least
 from django.utils import timezone
@@ -9466,8 +9466,15 @@ def create_eos_settlement(
         created_by=actor,
         **snapshot,
     )
-    settlement.full_clean()
-    settlement.save()
+    # القيد الفريد `uq_hr_eos_employee_active` هو الحارس الأخير: طلبان
+    # متزامنان يعدّيان فحص «توجد تسوية» معًا فيرفض القيد الثاني. نُعيد
+    # الرسالة العربية نفسها بدل نص القيد الخام. savepoint حتى لا يُفسد
+    # الخطأ المعاملة الأم.
+    try:
+        with transaction.atomic():
+            settlement.save()
+    except IntegrityError:
+        raise ValidationError("توجد تسوية نهاية خدمة مسجلة لهذا الموظف من قبل.") from None
     log_action(
         user=actor,
         company=settlement.company,

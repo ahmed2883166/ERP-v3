@@ -33,6 +33,7 @@ import { Button } from "../../components/Button";
 import { DateInput } from "../../components/DateInput";
 import { ListFilters } from "../../components/ListFilters";
 import { JournalEntryCard, JournalInlineLink } from "../../components/JournalEntryCard";
+import { SectionTabPanel, SectionTabs } from "../../components/SectionTabs";
 import {
   Card,
   CreateLink,
@@ -631,6 +632,15 @@ export function TradeShipmentFormPage() {
 
 // --------------------------------------------------------------- التفاصيل
 
+/** أقسام شاشة الشحنة بالشكل الموحّد: رئيسية · بنود · قيود. */
+const SHIPMENT_TABS = [
+  { key: "main", label: "رئيسية" },
+  { key: "lines", label: "بنود" },
+  { key: "entries", label: "قيود" },
+] as const;
+
+type ShipmentTab = (typeof SHIPMENT_TABS)[number]["key"];
+
 export function TradeShipmentDetailPage() {
   const { user } = useAuth();
   const companyId = companyIdOf(user);
@@ -640,6 +650,8 @@ export function TradeShipmentDetailPage() {
   const [refreshKey, setRefreshKey] = useState(0);
   const [busy, setBusy] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [shipmentTab, setShipmentTab] = useState<ShipmentTab>("main");
+  const [journalFor, setJournalFor] = useState<number | null>(null);
 
   const shipment = useLoad<TradeShipment>(
     () =>
@@ -878,6 +890,14 @@ export function TradeShipmentDetailPage() {
         subtitle={`${row.direction_display} — ${textCell(row.supplier_name)}`}
       />
       <ErrorBox message={actionError} />
+      <SectionTabs
+        tabs={SHIPMENT_TABS}
+        active={shipmentTab}
+        onChange={setShipmentTab}
+        idPrefix="trade-shipment"
+        ariaLabel="أقسام الشحنة"
+      />
+      <SectionTabPanel tab="main" active={shipmentTab === "main"} idPrefix="trade-shipment">
       <Card title="بيانات الشحنة">
         <div className="form-grid">
           <div>
@@ -1041,7 +1061,9 @@ export function TradeShipmentDetailPage() {
           </Link>
         </div>
       </Card>
+      </SectionTabPanel>
 
+      <SectionTabPanel tab="lines" active={shipmentTab === "lines"} idPrefix="trade-shipment">
       <Card title="بنود الشحنة">
         {lines.loading ? (
           <Loading />
@@ -1171,6 +1193,36 @@ export function TradeShipmentDetailPage() {
           </form>
         )}
       </Card>
+      </SectionTabPanel>
+
+      <SectionTabPanel tab="entries" active={shipmentTab === "entries"} idPrefix="trade-shipment">
+        <Card title="قيود الشحنة">
+          <div className="d-flex flex-column gap-2">
+            <div>
+              <span className="muted">قيد الشحنة: </span>
+              {row.journal_entry ? (
+                <JournalInlineLink onClick={() => setJournalFor(row.journal_entry ?? null)} />
+              ) : (
+                <span className="muted">— لسه ما اتولدش —</span>
+              )}
+            </div>
+            <div>
+              <span className="muted">قيد التسليم: </span>
+              {row.delivery_journal_entry ? (
+                <JournalInlineLink onClick={() => setJournalFor(row.delivery_journal_entry ?? null)} />
+              ) : (
+                <span className="muted">— لسه ما اتولدش —</span>
+              )}
+            </div>
+            <p className="muted small" style={{ margin: 0 }}>
+              قيود التخليص الجمركي على مستند الإقرار نفسه (شاشة التخليص)، لا على الشحنة.
+            </p>
+          </div>
+        </Card>
+      </SectionTabPanel>
+      {journalFor && (
+        <JournalEntryCard entryId={journalFor} title="قيد الشحنة" onClose={() => setJournalFor(null)} />
+      )}
     </div>
   );
 }

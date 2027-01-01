@@ -76,14 +76,15 @@ const STATUS_TABS: { value: string; label: string }[] = [
 
 const PAGE_SIZE = 8;
 
-/** تابات ملف الموظف: كل موضوع في تاب (بند ١٦/١٢) — البنود أولًا لأنها
- *  أكثر ما يُراجع، ثم الراتب والعقود، ثم الإجازات، ثم المزايا، ثم المرفقات. */
-const CARD_TABS: { value: "components" | "salary" | "leave" | "benefits" | "files"; label: string }[] = [
-  { value: "components", label: "بنود المرتبات" },
-  { value: "salary", label: "الراتب والعقود" },
-  { value: "leave", label: "الإجازات والمكافآت" },
-  { value: "benefits", label: "الأقسام والمزايا" },
-  { value: "files", label: "المرفقات" },
+/**
+ * تابات ملف الموظف بالشكل الموحّد: رئيسية · بنود · سجل.
+ * مفيش تاب «قيود»: الموظف نفسه مش بيعمل قيد محاسبي — القيود بتتولد على
+ * مسير الرواتب، فتاب القيود مكانه شاشة المسير مش ملف الموظف.
+ */
+const CARD_TABS: { value: "main" | "components" | "log"; label: string }[] = [
+  { value: "main", label: "رئيسية" },
+  { value: "components", label: "بنود" },
+  { value: "log", label: "سجل" },
 ];
 
 /** حرف الأفاتار: أول حرف من الاسم، ويتحمل الاسم الفارغ. */
@@ -208,7 +209,7 @@ export default function EmployeesPage() {
 
   // Assign component
   // تاب ملف الموظف المفتوح — البنود أولًا (قرار أحمد ٢٦/١٢).
-  const [cardTab, setCardTab] = useState<(typeof CARD_TABS)[number]["value"]>("components");
+  const [cardTab, setCardTab] = useState<(typeof CARD_TABS)[number]["value"]>("main");
 
   // Contract
   const [contractType, setContractType] = useState("permanent");
@@ -1026,6 +1027,20 @@ export default function EmployeesPage() {
             </div>
           )}
 
+          <div hidden={cardTab !== "main"}>
+            <div className="form-grid">
+              <div><span className="muted">الكود</span><div>{selected.code}</div></div>
+              <div><span className="muted">الاسم</span><div>{selected.full_name_ar}</div></div>
+              <div><span className="muted">القسم</span><div>{selected.department_name || "—"}</div></div>
+              <div><span className="muted">الوظيفة</span><div>{selected.position_name || "—"}</div></div>
+              <div><span className="muted">الفرع</span><div>{selected.branch_name || "—"}</div></div>
+              <div><span className="muted">تاريخ التعيين</span><div>{selected.hire_date ? fmtDateDMY(selected.hire_date) : "—"}</div></div>
+              <div><span className="muted">الموبايل</span><div>{selected.phone || "—"}</div></div>
+              <div><span className="muted">الحالة</span><div>{labelOfStatus(EMP_STATUS_LABELS, selected.status) || selected.employment_status || "—"}</div></div>
+            </div>
+            <EmployeeFamilyBenefits employee={selected} canCreate={canCreate} canDelete={canDelete} />
+          </div>
+
           <div hidden={cardTab !== "components"}>
             <EmployeeComponentsTab
               components={empComponents.data ?? []}
@@ -1035,7 +1050,8 @@ export default function EmployeesPage() {
             />
           </div>
 
-          <div hidden={cardTab !== "salary"}>
+          <div hidden={cardTab !== "log"}>
+            <h3 className="card-subtitle">الراتب والعقود</h3>
           {canEdit && canViewPayroll && (
             <form className="form-grid" onSubmit={submitSalaryChange}>
               <h3 className="card-subtitle">تغيير الراتب</h3>
@@ -1191,15 +1207,13 @@ export default function EmployeesPage() {
           )}
           </div>
 
-          <div hidden={cardTab !== "leave"}>
+          <div hidden={cardTab !== "log"}>
+            <h3 className="card-subtitle">الإجازات والمكافآت</h3>
             <EmployeeExtras employee={selected} canCreate={canCreate} canViewPayroll={canViewPayroll} />
           </div>
 
-          <div hidden={cardTab !== "benefits"}>
-            <EmployeeFamilyBenefits employee={selected} canCreate={canCreate} canDelete={canDelete} />
-          </div>
-
-          <div hidden={cardTab !== "files"}>
+          <div hidden={cardTab !== "log"}>
+            <h3 className="card-subtitle">المرفقات</h3>
             {/* عقود ومستندات الموظف: كان hr.employee مسموحًا في الخادم بلا شاشة. */}
             <AttachmentsCard model="hr.employee" objectId={selected.id} title="مرفقات الموظف (عقد، مستندات)" />
           </div>

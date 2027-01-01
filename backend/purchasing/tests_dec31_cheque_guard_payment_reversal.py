@@ -85,4 +85,9 @@ class ChequeGuardPaymentReversalTests(TestCase):
 
         with self.assertRaises(ValueError) as ctx:
             reverse_supplier_payment(SupplierPayment.objects.get(pk=self.payment_id), user=self.user)
-        self.assertIn("ارتدّ الشيك أولًا", str(ctx.exception))
+        # الصياغة الفعلية للحارس: بيوجّه لعكس التحصيل من شاشة الشيك ويسمّي
+        # الشيك والجزء المؤرخ. الرفض نفسه هو المقيس، والنص المطالب به هو
+        # نص المنتج الحالي (قرار main: نطابق الرسالة الأوضح لا نخفّف التوقع).
+        message = str(ctx.exception)
+        self.assertIn("عكسها من شاشة الشيك", message)
+        self.assertIn("CKG-1", message)

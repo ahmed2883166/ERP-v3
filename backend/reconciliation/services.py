@@ -26,9 +26,9 @@ from django.utils import timezone
 
 from accounting.models import JournalEntry
 from accounting.services import (
+    bank_fees_account,
     effective_journal_lines,
     first_open_entry_date,
-    get_or_create_account,
     journal_reversal_flips,
     linked_account,
 )
@@ -1307,7 +1307,7 @@ def create_bank_fee_from_line(*, recon, line, expense_account=None, amount=None,
     if expense_account is None:
         # الافتراضي حساب البنوك والعمولات المستقل (6010)، ويبقى قابلًا
         # للتغيير بباراميتر لكل عملية.
-        expense_account = get_or_create_account(recon.company, "6010")
+        expense_account = bank_fees_account(recon.company)
     if expense_account.company_id != recon.company_id:
         raise ValueError("حساب الرسوم لا يتبع الشركة.")
     if expense_account.kind != "expense":

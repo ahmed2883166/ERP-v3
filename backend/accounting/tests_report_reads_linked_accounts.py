@@ -72,7 +72,7 @@ class ReportReadsLinkedAccountsTests(TestCase):
             entry=entry, account=ChartOfAccount.objects.get(company=company, code="9430"), debit=250, credit=0
         )
         report = inventory_book_value_reconciliation(company)
-        self.assertTrue(any(row["gl_1200_balance"] == "250.00" for row in report["rows"]), report["rows"])
+        self.assertTrue(any(row["gl_1200_balance"] == "250.00" for row in report["branches"]), report["branches"])
 
     def test_payroll_insurance_movement_reads_the_linked_account(self):
         from reports.services import _payroll_ledger_movement

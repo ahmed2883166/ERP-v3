@@ -28,7 +28,7 @@ from django.db.models.functions import Cast, Coalesce
 from django.utils import timezone
 
 from accounting.models import JournalEntry
-from accounting.services import customer_control_account, get_or_create_account, reverse_journal
+from accounting.services import bank_fees_account, customer_control_account, get_or_create_account, reverse_journal
 from audit.services import log_action
 from core.dates_ar import fmt_date_ar
 from core.permissions import assert_treasury_in_branch
@@ -992,7 +992,6 @@ def _post_clearance_fx(cheque, *, rate, branch, user, confirm_negative_treasury=
     الذمة أُقفلت بقيمتها الدفترية، فتحميل الفرق على الصندوق كان يجعل
     رصيد البنك يخالف كشفه ويخفي الربح/الخسارة في حساب النقدية.
     """
-    from accounting.services import get_or_create_account
     from treasury.services import post_treasury_transaction
 
     # شيك محلي (بلا عملة أجنبية أو بعملة الشركة): لا فرق ولا سعر. غياب
@@ -2646,7 +2645,7 @@ def charge_bounce_fee(
     elif expense_account is None:
         # الافتراضي: حساب البنوك والعمولات المستقل (6010) — قابل للتغيير
         # بباراميتر لكل عملية.
-        expense_account = get_or_create_account(cheque.company, "6010")
+        expense_account = bank_fees_account(cheque.company)
     if expense_account.company_id != cheque.company_id:
         raise ValueError("حساب المصروف لا ينتمي إلى شركة الشيك.")
     # شيكات-٦ / fix3-6: الرسوم مصروف بنكي — حساب إيراد (4000) كان

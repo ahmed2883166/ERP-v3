@@ -16,6 +16,7 @@ from accounting.services import (
     journal_entry_is_effective,
     linked_account,
     post_journal,
+    price_variance_account,
     reverse_journal,
     supplier_control_account,
     vat_account,
@@ -52,7 +53,6 @@ from core.posting_dates import assert_not_future
 
 # الحسابات المستخدمة — أكواد الدليل الافتراضي، وتُقرأ من دليل الشركة.
 ACCRUED_EXPENSE_CODE = "2120"  # مصروفات مستحقة (شحن/تأمين/رسوم/جمارك)
-COST_VARIANCE_CODE = "5100"  # فروقات التكلفة المعيارية (طريقة STD فقط)
 FX_GAIN_CODE = "4710"  # أرباح فروق عملة
 FX_LOSS_CODE = "5710"  # خسائر فروق عملة
 CUSTOMS_DIFFERENCE_CODE = "5990"  # فروقات تسوية ضريبية — لم يعد يُستخدم في قيد البيان
@@ -472,7 +472,7 @@ def receive_shipment(
         if difference > 0:
             lines.append(
                 {
-                    "account": get_account(shipment.company, COST_VARIANCE_CODE),
+                    "account": price_variance_account(shipment.company),
                     "debit": difference,
                     "credit": Decimal("0"),
                 }
@@ -480,7 +480,7 @@ def receive_shipment(
         elif difference < 0:
             lines.append(
                 {
-                    "account": get_account(shipment.company, COST_VARIANCE_CODE),
+                    "account": price_variance_account(shipment.company),
                     "debit": Decimal("0"),
                     "credit": -difference,
                 }

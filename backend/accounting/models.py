@@ -713,6 +713,59 @@ class AccountingSettings(models.Model):
         verbose_name="حساب ذمم شركات التأمين (مطالبات)",
         related_name="settings_insurance_receivable",
     )
+    # المخزون الافتراضي: حساب الصنف أو فئته يسبقه دائمًا، وهذا سقوط أخير
+    # لبند بلا حساب (خدمة بلا صنف، تحويل مخزني بلا بنود مسعّرة). كان الكود
+    # 1200 محفورًا في مسارات التحويل والمشتريات وفي حل حساب المنتج. الربط
+    # هنا، وغيابه يرجع للكود القياسي فقط — والرفض يسمّي الربط الناقص.
+    inventory_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب المخزون الافتراضي",
+        related_name="settings_inventory",
+    )
+    # فروق سعر/تكلفة الشراء (5100): فرق سعر الفاتورة عن تكلفة الاستلام،
+    # والفرق المعياري في طريقة STD، والضريبة غير القابلة للاسترداد التي لم
+    # تجد مخزونًا تُطبَّق عليه. كانت كلها بكود محفور في المشتريات والتوريد
+    # والتصدير وتكلفة البيع. الربط هنا، وغيابه يرجع للكود القياسي فقط.
+    price_variance_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب فروق سعر/تكلفة الشراء",
+        related_name="settings_price_variance",
+    )
+    # حسابات افتراضية لمسارات لا يختار فيها المستخدم الحساب: مصروف عام
+    # (6000) للدفعة الخزينة غير المصنّفة ومصروف الرحلة، عمولات بنكية
+    # (6010) للرسوم، وإيراد المبيعات الافتراضي (4000) لصنف بلا حساب إيراد.
+    # كانت أكوادًا محفورة في الخزينة والبنوك والمطاعم والمبيعات. الربط هنا،
+    # وغيابه يرجع للكود القياسي فقط.
+    general_expense_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب المصروفات العمومية والإدارية",
+        related_name="settings_general_expense",
+    )
+    bank_fees_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب المصروفات البنكية والعمولات",
+        related_name="settings_bank_fees",
+    )
+    default_revenue_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب إيراد المبيعات الافتراضي",
+        related_name="settings_default_revenue",
+    )
     input_vat_account = models.ForeignKey(
         ChartOfAccount,
         on_delete=models.PROTECT,

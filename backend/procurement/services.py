@@ -12,8 +12,8 @@ from django.utils import timezone
 
 from accounting.services import (
     customer_control_account,
-    get_account,
     post_journal,
+    price_variance_account,
     reverse_journal,
     supplier_control_account,
 )
@@ -849,7 +849,9 @@ def post_landed_cost(doc, user=None):
             )
         )
     if std_portion > 0:
-        entry_lines.append({"account": get_account(doc.company, "5100"), "debit": std_portion, "credit": Decimal("0")})
+        entry_lines.append(
+            {"account": price_variance_account(doc.company), "debit": std_portion, "credit": Decimal("0")}
+        )
     entry_lines.append(
         {"account": supplier_control_account(doc.company), "debit": Decimal("0"), "credit": doc.total_amount}
     )

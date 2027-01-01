@@ -17,10 +17,12 @@ from django.utils import timezone
 
 from accounting.services import (
     customer_advance_account,
+    inventory_account,
     EFFECTIVE_STATUSES,
     REVERSAL_BEFORE_ORIGINAL_CLAMP,
     NegativeTreasuryConfirmationRequired,
     customer_control_account,
+    default_revenue_account,
     effective_linked_journal_q,
     documents_active_as_of,
     entry_active_as_of,
@@ -28,6 +30,7 @@ from accounting.services import (
     get_or_create_account,
     journal_reversal_flips,
     post_journal,
+    price_variance_account,
     resolve_tree_account,
     reverse_journal,
     reversal_document_date,
@@ -3531,8 +3534,8 @@ def post_sales_invoice(
         group["base"] += net_base
         group["fc"] += net_fc
     if not revenue_groups:
-        revenue_groups[get_account(company, "4000").pk] = {
-            "account": get_account(company, "4000"),
+        revenue_groups[default_revenue_account(company).pk] = {
+            "account": default_revenue_account(company),
             "base": Decimal("0"),
             "fc": Decimal("0"),
         }
@@ -7605,7 +7608,7 @@ def _post_transfer_journal(
         if biggest is not None:
             rounding_account = resolver.account(biggest, "inventory_account")
     if not inventory_lines:
-        account = get_account(transfer.company, "1200")
+        account = inventory_account(transfer.company)
         inventory_lines = [
             {"account": account, "branch": transfer.to_branch, "debit": total, "credit": Decimal("0")},
             {"account": account, "branch": transfer.from_branch, "debit": Decimal("0"), "credit": total},
@@ -7646,8 +7649,8 @@ def _transfer_journal_lines(transfer, inventory_lines, clearing, total, rounding
         {"account": clearing, "branch": transfer.from_branch, "debit": total, "credit": Decimal("0")},
     ]
     if rounding_difference != 0:
-        account = rounding_account or get_account(transfer.company, "1200")
-        variance = get_or_create_account(transfer.company, "5100")
+        account = rounding_account or inventory_account(transfer.company)
+        variance = price_variance_account(transfer.company)
         if rounding_difference > 0:
             lines.append(
                 {

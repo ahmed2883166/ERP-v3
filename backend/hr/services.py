@@ -28,6 +28,7 @@ from accounting.services import (
     EFFECTIVE_STATUSES,
     accrued_expense_account,
     branch_line_q,
+    general_expense_account,
     get_or_create_account,
     insurance_payable_account,
     insurance_payable_account_for_seeding,
@@ -10125,7 +10126,7 @@ def settle_business_trip(trip_id, actual_amount=None, actor=None, branch=None):
     # السلفة الملغاة (بعكس مصروف) لم تعد في العهدة 1160، فلا تُخصم هنا.
     advance = Decimal("0") if trip.advance_reversal_transaction_id else money(trip.advance_amount)
     difference = money(actual_base - advance)
-    expense = trip.expense_account or get_or_create_account(trip.company, "6000")
+    expense = trip.expense_account or general_expense_account(trip.company)
     custody = get_or_create_account(trip.company, "1160")
     payable = trip.payable_account or accrued_expense_account(trip.company)
     lines = []

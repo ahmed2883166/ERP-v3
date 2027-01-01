@@ -202,7 +202,7 @@ def _post_cost_variance_journal(
     تحذير تدقيق بالفرق لأنه يستحق انتباه المراجع.
     """
 
-    from accounting.services import get_or_create_account, post_journal
+    from accounting.services import post_journal, price_variance_account
     from audit.models import AuditLog
     from audit.services import log_action
 
@@ -214,7 +214,7 @@ def _post_cost_variance_journal(
     # حساب مخزون الصنف نفسه (منتج > فئة > 1200) حتى يبقى الدفتر والأستاذ
     # متسقين ولو خالف الصنفُ الحسابَ الافتراضي.
     inventory = ProductAccountResolver(company).account(product, "inventory_account")
-    variance = get_or_create_account(company, "5100")
+    variance = price_variance_account(company)
     magnitude = abs(amount)
     if amount > 0:
         # القيد الأساسي دائن 1200 بتكلفة الصرف كاملة، والمخزون نقص فعلًا

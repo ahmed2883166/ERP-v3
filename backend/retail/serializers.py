@@ -4284,10 +4284,23 @@ class SalesOrderConvertSerializer(CompanyScopedRelatedFieldsMixin, serializers.S
 class CustomerAdvanceRecognizeSerializer(CompanyScopedRelatedFieldsMixin, serializers.Serializer):
     """إثبات إيراد من دفعة مقدمة: مبلغ موجب وتاريخ إثبات اختياري."""
 
+    def validate_revenue_account_code(self, value):
+        if value:
+            return value
+        from accounting.services import linked_account_code
+
+        company = self.context.get("company") or getattr(self.context.get("request"), "company", None)
+        if company is None:
+            return "4000"
+        return linked_account_code(company, "default_revenue_account", "4000")
+
     company = serializers.PrimaryKeyRelatedField(read_only=True)
     amount = serializers.DecimalField(max_digits=18, decimal_places=2, min_value=Decimal("0.01"))
     recognition_date = BlankableDateField()
-    revenue_account_code = serializers.CharField(max_length=20, required=False, allow_blank=True, default="4000")
+    # بلا قيمة من العميل: كود حساب الإيراد المربوط في إعدادات المحاسبة
+    # (4000 افتراضيًا) — لا الكود المحفور، فشركة بأكواد مختلفة لا ترحّل
+    # الاعتراف على حساب غير موجود.
+    revenue_account_code = serializers.CharField(max_length=20, required=False, allow_blank=True)
     # خدمي ١٠: نسبة ضريبة اختيارية — المبلغ شاملها فيُفصل 2100 عن الإيراد.
     tax_rate = serializers.DecimalField(
         max_digits=5,

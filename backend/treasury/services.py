@@ -12,9 +12,10 @@ from accounting.services import (
     NegativeTreasuryConfirmationRequired,
     control_account_reason,
     entry_active_as_of,
-    journal_reversal_flips,
+    general_expense_account,
     get_account,
     get_or_create_account,
+    journal_reversal_flips,
     post_journal,
     reverse_journal,
     treasury_journal_is_effective,
@@ -673,7 +674,7 @@ def post_treasury_transaction(
     counterpart = counterpart_account or (
         get_or_create_account(company, "2190")
         if kind == TreasuryTransaction.Kind.RECEIPT
-        else get_account(company, "6000")
+        else general_expense_account(company)
     )
     # الحساب المقابل لا يكون حساب الخزينة نفسه — الفحص قبل إنشاء
     # الحركة، ويُعاد في _execute_treasury_posting لمسار الحركة القائمة.
@@ -829,7 +830,7 @@ def _execute_treasury_posting(
     counterpart = txn.counterpart_account or (
         get_or_create_account(company, "2190")
         if kind == TreasuryTransaction.Kind.RECEIPT
-        else get_account(company, "6000")
+        else general_expense_account(company)
     )
     _assert_counterpart_differs_from_treasury_account(
         treasury_gl_account=locked.account, counterpart=counterpart, counterpart_lines=counterpart_lines

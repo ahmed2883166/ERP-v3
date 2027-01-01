@@ -611,6 +611,11 @@ def seed_default_chart(company: Company):
         # غير المحققة (4720/5720) عمدًا، والدخل البنكي على 4200 «إيرادات أخرى».
         "realized_fx_gain_account": "4710",
         "realized_fx_loss_account": "5710",
+        # غير المحققة منفصلة عن المحققة: إعادة التقييم تقيّد هنا، والنقل
+        # إلى 4710/5710 يحدث عند السداد. بلا ربط كان كل مسار يستدعي الكود
+        # أو يُنشئه في شجرة العميل.
+        "unrealized_fx_gain_account": "4720",
+        "unrealized_fx_loss_account": "5720",
         "bank_income_account": "4200",
         "owner_wht_account": "2130",
         "owner_insurance_account": "2320",
@@ -793,6 +798,8 @@ PRICE_VARIANCE_CODE = "5100"
 GENERAL_EXPENSE_CODE = "6000"
 BANK_FEES_CODE = "6010"
 DEFAULT_REVENUE_CODE = "4000"
+UNREALIZED_FX_GAIN_CODE = "4720"
+UNREALIZED_FX_LOSS_CODE = "5720"
 TRANSPORT_COST_CODE = "6100"
 EXPORT_COST_CODE = "6110"
 
@@ -831,6 +838,8 @@ ACCOUNT_SETTING_LABELS = {
     "medical_claims_provision_account": "مخصص مطالبات التأمين",
     "customer_control_account": "حساب العملاء الرقابي",
     "supplier_control_account": "حساب الموردين الرقابي",
+    "unrealized_fx_gain_account": "أرباح فروق عملة غير محققة",
+    "unrealized_fx_loss_account": "خسائر فروق عملة غير محققة",
 }
 
 # الكودان القياسيان لحسابي المراقبة — يُستخدمان فقط عند غياب الربط، فلا
@@ -1028,6 +1037,14 @@ def default_revenue_account(company: Company) -> ChartOfAccount:
     سقوط أخير لصنف/خدمة بلا حساب إيراد — حساب الصنف أو فئته يسبقه دائمًا.
     """
     return _control_account(company, "default_revenue_account", DEFAULT_REVENUE_CODE)
+def unrealized_fx_gain_account(company: Company) -> ChartOfAccount:
+    """أرباح فروق العملة غير المحققة: الربط إن وُجد، وإلا الكود 4720."""
+    return _control_account(company, "unrealized_fx_gain_account", UNREALIZED_FX_GAIN_CODE)
+
+
+def unrealized_fx_loss_account(company: Company) -> ChartOfAccount:
+    """خسائر فروق العملة غير المحققة: الربط إن وُجد، وإلا الكود 5720."""
+    return _control_account(company, "unrealized_fx_loss_account", UNREALIZED_FX_LOSS_CODE)
 
 
 def transport_cost_account(company: Company) -> ChartOfAccount:

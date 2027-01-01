@@ -1042,6 +1042,26 @@ class AccountingSettings(models.Model):
         "holiday_allowance_payable_account": ChartOfAccount.Kind.LIABILITY,
     }
 
+    # فروق العملة غير المحققة (4720/5720): إعادة تقييم أرصدة العملات في
+    # نهاية الفترة. منفصلة عن المحققة عمدًا — غير المحقق يزول بالسداد أو
+    # بتغيّر السعر، وخلطهما يجعل ربحًا غير محقق يبدو محققًا في قائمة الدخل.
+    unrealized_fx_gain_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب أرباح فروق عملة غير محققة",
+        related_name="settings_unrealized_fx_gain",
+    )
+    unrealized_fx_loss_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب خسائر فروق عملة غير محققة",
+        related_name="settings_unrealized_fx_loss",
+    )
+
     class Meta:
         verbose_name = "إعدادات محاسبية"
         verbose_name_plural = "إعدادات محاسبية"

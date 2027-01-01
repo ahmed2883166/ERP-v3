@@ -992,6 +992,7 @@ def _post_clearance_fx(cheque, *, rate, branch, user, confirm_negative_treasury=
     الذمة أُقفلت بقيمتها الدفترية، فتحميل الفرق على الصندوق كان يجعل
     رصيد البنك يخالف كشفه ويخفي الربح/الخسارة في حساب النقدية.
     """
+    from accounting.services import linked_account
     from treasury.services import post_treasury_transaction
 
     # شيك محلي (بلا عملة أجنبية أو بعملة الشركة): لا فرق ولا سعر. غياب
@@ -1019,7 +1020,9 @@ def _post_clearance_fx(cheque, *, rate, branch, user, confirm_negative_treasury=
         description=(
             f"فرق صرف تحصيل شيك {cheque.cheque_number} — {cheque.amount_fc} {cheque.currency.code} بسعر {effective}"
         ),
-        counterpart_account=get_or_create_account(cheque.company, "4710" if gain else "5710"),
+        counterpart_account=linked_account(
+            cheque.company, "realized_fx_gain_account" if gain else "realized_fx_loss_account"
+        ),
         created_by=user,
         branch=branch,
         confirm_negative_treasury=confirm_negative_treasury,

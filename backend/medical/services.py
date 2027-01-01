@@ -27,6 +27,7 @@ from accounting.services import (
     insurance_receivable_account,
     get_or_create_account,
     input_vat_account,
+    linked_account,
     period_open_for,
     post_journal,
     resolve_tree_account,
@@ -1752,7 +1753,7 @@ def collect_visit_payment(
         if fx_diff > 0:
             counterpart_lines.append(
                 {
-                    "account": get_or_create_account(company, "4710"),
+                    "account": linked_account(company, "realized_fx_gain_account"),
                     "debit": Decimal("0"),
                     "credit": fx_diff,
                 }
@@ -1760,7 +1761,7 @@ def collect_visit_payment(
         else:
             counterpart_lines.append(
                 {
-                    "account": get_or_create_account(company, "5710"),
+                    "account": linked_account(company, "realized_fx_loss_account"),
                     "debit": -fx_diff,
                     "credit": Decimal("0"),
                 }
@@ -1806,7 +1807,7 @@ def _payment_fx_lines(payment, counterpart_code):
     if fx_diff > 0:
         lines.append(
             {
-                "account": get_or_create_account(payment.company, "4710"),
+                "account": linked_account(payment.company, "realized_fx_gain_account"),
                 "debit": fx_diff,
                 "credit": Decimal("0"),
             }
@@ -1814,7 +1815,7 @@ def _payment_fx_lines(payment, counterpart_code):
     else:
         lines.append(
             {
-                "account": get_or_create_account(payment.company, "5710"),
+                "account": linked_account(payment.company, "realized_fx_loss_account"),
                 "debit": Decimal("0"),
                 "credit": -fx_diff,
             }
@@ -3089,7 +3090,7 @@ def _post_patient_advance_allocation(
             realized_lines = (
                 [
                     {
-                        "account": get_or_create_account(advance.company, "5710"),
+                        "account": linked_account(advance.company, "realized_fx_loss_account"),
                         "debit": -realized,
                         "credit": Decimal("0"),
                     },
@@ -3099,7 +3100,7 @@ def _post_patient_advance_allocation(
                 else [
                     {"account": receivable, "debit": realized, "credit": Decimal("0")},
                     {
-                        "account": get_or_create_account(advance.company, "4710"),
+                        "account": linked_account(advance.company, "realized_fx_gain_account"),
                         "debit": Decimal("0"),
                         "credit": realized,
                     },

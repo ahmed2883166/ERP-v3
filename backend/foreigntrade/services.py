@@ -55,6 +55,7 @@ from core.posting_dates import assert_not_future
 ACCRUED_EXPENSE_CODE = "2120"  # مصروفات مستحقة (شحن/تأمين/رسوم/جمارك)
 FX_GAIN_CODE = "4710"  # أرباح فروق عملة
 FX_LOSS_CODE = "5710"  # خسائر فروق عملة
+COST_VARIANCE_CODE = "5100"  # فروقات التكلفة المعيارية (طريقة STD فقط)
 CUSTOMS_DIFFERENCE_CODE = "5990"  # فروقات تسوية ضريبية — لم يعد يُستخدم في قيد البيان
 
 COUNTER_FIELD = "trade_shipment"
@@ -2124,11 +2125,19 @@ def settle_foreign_supplier(
         lines.append({"account": treasury_account.account, "debit": Decimal("0"), "credit": paid})
         if fx_difference > 0:
             lines.append(
-                {"account": get_account(company, FX_LOSS_CODE), "debit": fx_difference, "credit": Decimal("0")}
+                {
+                    "account": linked_account(company, "realized_fx_loss_account"),
+                    "debit": fx_difference,
+                    "credit": Decimal("0"),
+                }
             )
         elif fx_difference < 0:
             lines.append(
-                {"account": get_account(company, FX_GAIN_CODE), "debit": Decimal("0"), "credit": -fx_difference}
+                {
+                    "account": linked_account(company, "realized_fx_gain_account"),
+                    "debit": Decimal("0"),
+                    "credit": -fx_difference,
+                }
             )
         # السداد حركة نقد حقيقية: يُمرَّر على الخزينة لا على قيد مباشر —
         # القيد المباشر كان يُنقص حساب الدليل ويترك رصيد الخزينة ومطابقة
@@ -2985,11 +2994,19 @@ def settle_letter_of_credit(
             lines.append({"account": supplier_control_account(company), "debit": Decimal("0"), "credit": -booked})
         if fx_difference > 0:
             lines.append(
-                {"account": get_account(company, FX_LOSS_CODE), "debit": fx_difference, "credit": Decimal("0")}
+                {
+                    "account": linked_account(company, "realized_fx_loss_account"),
+                    "debit": fx_difference,
+                    "credit": Decimal("0"),
+                }
             )
         elif fx_difference < 0:
             lines.append(
-                {"account": get_account(company, FX_GAIN_CODE), "debit": Decimal("0"), "credit": -fx_difference}
+                {
+                    "account": linked_account(company, "realized_fx_gain_account"),
+                    "debit": Decimal("0"),
+                    "credit": -fx_difference,
+                }
             )
         if margin_portion:
             lines.append({"account": margin_account, "debit": Decimal("0"), "credit": margin_portion})

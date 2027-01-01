@@ -304,6 +304,12 @@ class Command(BaseCommand):
                 + "\nركّب ترخيصًا يشملها (أو شغّل بـLICENSE_ENFORCEMENT=off على قاعدة اختبار) ثم أعد الزرع."
             )
         seed_company_hr_defaults(company)
+        # السنة السابقة مفتوحة أيضًا: كل تواريخ الزرع مشتقة من «النهاردة − N»
+        # (رصيد افتتاحي −٦٠، فواتير −٤٤)، وفي أول أسابيع السنة الجديدة تقع في
+        # السنة السابقة، فبلا فترات مفتوحة لها يرفض الترحيل.
+        previous_year = today.year - 1
+        if not company.fiscal_years.filter(start_date__year=previous_year).exists():
+            create_fiscal_year(company, previous_year)
         create_fiscal_year(company, today.year)
         self._say("الشركة: " + company.name + " — السنة المالية " + str(today.year))
         return company

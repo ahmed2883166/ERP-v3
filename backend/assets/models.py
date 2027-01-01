@@ -360,10 +360,19 @@ class Asset(models.Model):
 
     def __init__(self, *args, **kwargs):
         # هل مرّر المنشئ «الجزء الأساسي» صراحةً؟ يحدّد `save()` هل يشتقه.
-        # Django لا يقبل وسائط موضعية في النموذج، و`from_db` يمرّر كل
-        # الحقول، فالقراءة من القاعدة تُعدّ تمريرًا صريحًا (لا اشتقاق على
-        # التعديل) — الاشتقاق للإنشاء البرمجي الذي لم يذكر الحقل فقط.
-        self._base_cost_given = "base_cost" in kwargs
+        # التمرير قد يكون باسم الحقل **أو موضعيًا**: منشئ Django يقبل قيم
+        # الحقول موضعيًا بترتيب `concrete_fields`، والفحص على `kwargs` وحده
+        # كان يعدّ القيمة الموضعية غير ممرَّرة فيشتق الأساس من التكلفة
+        # الأصلية — أصل موزّع على مكونات (`base_cost=0` موضعيًا) كان ياخد
+        # أساسًا يساوي التكلفة كلها، فيتضاعف إهلاكه مع إهلاك مكوناته.
+        given = "base_cost" in kwargs
+        if not given and args:
+            index = next(
+                (position for position, field in enumerate(self._meta.concrete_fields) if field.name == "base_cost"),
+                None,
+            )
+            given = index is not None and index < len(args)
+        self._base_cost_given = given
         super().__init__(*args, **kwargs)
 
     def save(self, *args, **kwargs):

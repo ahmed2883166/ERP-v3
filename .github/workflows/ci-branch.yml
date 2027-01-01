@@ -169,9 +169,10 @@ jobs:
             requirements.txt
             requirements-dev.txt
       - name: Install dependencies
+        # من غير `pip install --upgrade pip` (نداء شبكة في كل جوب بلا فايدة)،
+        # و`--no-compile`: مفيش داعي لتوليد .pyc قبل تشغيل التستات.
         run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements.txt -r requirements-dev.txt
+          pip install --no-compile -r requirements.txt -r requirements-dev.txt
       - name: Django checks + migrations check
         working-directory: backend
         run: |
@@ -431,12 +432,13 @@ jobs:
             requirements.txt
             requirements-dev.txt
       - name: Install dependencies
+        # من غير `pip install --upgrade pip` (نداء شبكة في كل جوب بلا فايدة)،
+        # و`--no-compile`: مفيش داعي لتوليد .pyc قبل تشغيل التستات.
         run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements.txt -r requirements-dev.txt
+          pip install --no-compile -r requirements.txt -r requirements-dev.txt
       - name: Install PostgreSQL 19 client (pg_dump must match server 19)
         run: |
-          sudo apt-get install -y gnupg
+          command -v gpg >/dev/null || sudo apt-get install -y gnupg
           wget --quiet -O - https://www.postgresql.org/media/keys/ACCC4CF8.asc | sudo gpg --dearmor -o /usr/share/keyrings/pgdg.gpg
           sudo sh -c 'echo "deb [signed-by=/usr/share/keyrings/pgdg.gpg] http://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" > /etc/apt/sources.list.d/pgdg.list'
           # صور الـrunner بتحط مستودعات طرف تالت (زي packages.microsoft.com)

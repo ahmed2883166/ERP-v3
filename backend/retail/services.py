@@ -1815,7 +1815,7 @@ def _advance_allocations_effective_by_invoice(company, *, as_of_date=None, branc
         if not entry_active_as_of(
             row["journal_entry_id"],
             flips,
-            as_of_date or datetime.date.today(),
+            as_of_date if as_of_date is not None else clock_today(),
             row["journal_entry__status"],
         ):
             continue

@@ -15,7 +15,7 @@ from accounting.models import ChartOfAccount
 from accounting.services import accounting_settings, seed_default_chart
 from cartrade.services import create_vehicle, receive_vehicle_purchase, vehicle_profitability, write_off_damaged_vehicle
 from core.models import User
-from core.services import create_company_with_setup
+from core.services import create_company_with_setup, create_fiscal_year
 from core.testing import unique_company_name
 from modules.services import activate_core_modules
 from partners.models import Supplier
@@ -26,6 +26,8 @@ from retail.models import Product
 class VehicleWriteoffVarianceLinkTests(TestCase):
     def setUp(self):
         self.company = create_company_with_setup(name=unique_company_name(), currency_code="EGP", country="EG")
+        # الحركات مؤرخة 2026، فالترحيل يحتاج سنة مالية مفتوحة تغطيها.
+        create_fiscal_year(self.company, 2026)
         seed_default_chart(self.company)
         activate_core_modules(self.company)
         roles = seed_default_roles(self.company)

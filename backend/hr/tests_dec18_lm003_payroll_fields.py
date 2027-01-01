@@ -142,13 +142,26 @@ class PayrollPathsClosedTests(HrTestBase):
         self.assertEqual(resp.status_code, 200, resp.content)
 
     def test_salary_increase_preview_and_history_need_payroll_permission(self):
+        # القرار يُنشأ فعلًا قبل الطلب: منذ م١٠ يرد المسار التفصيلي 404 لرقم
+        # غير موجود، و404 لا يثبت أن صلاحية المرتبات مفروضة — بينما 403 على
+        # قرار موجود يثبتها.
+        from hr.models import SalaryIncreaseDecision
+
+        decision = SalaryIncreaseDecision.objects.create(
+            company=self.company,
+            title="قرار زيادة",
+            increase_type="percent",
+            value=Decimal("10"),
+            effective_year=2027,
+            effective_month=2,
+        )
         self._as(self.viewer)
         preview = self.client.post(
             "/api/hr/salary-increase-decisions/preview/",
             {"scope": "all", "kind": "percent", "value": "10", "effective_date": "2027-02-01"},
             format="json",
         )
-        history = self.client.get("/api/hr/salary-increase-decisions/1/history/")
+        history = self.client.get(f"/api/hr/salary-increase-decisions/{decision.pk}/history/")
         self.assertEqual(preview.status_code, 403, preview.content)
         self.assertEqual(history.status_code, 403, history.content)
 

@@ -745,9 +745,19 @@ def _stock_surplus_net(company, date_from, date_to, branch=None):
     """
     # كود إيراد فائض الجرد من ربط الشركة، لا 4200 المحفور: شركة بدليل
     # مخصص كانت خسارة/فائض الجرد تظهر بصفر في القائمة.
+    # الربط يُقرأ داخل نفس الاستعلام (Subquery) لا باستدعاء منفصل: قراءة
+    # الإعدادات كانت تضيف استعلامين (SELECT ثم INSERT عند أول طلب) على كل
+    # تقرير، وهو ما تكشفه حدود عدد الاستعلامات في اختبارات الأداء.
+    linked_code = Subquery(
+        AccountingSettings.objects.filter(
+            company=company,
+            bank_income_account__company=company,
+            bank_income_account__is_active=True,
+        ).values("bank_income_account__code")[:1]
+    )
     lines = effective_journal_lines(company).filter(
         entry__source_type="stock_adjustment",
-        account__code=linked_account_code(company, "bank_income_account", "4200"),
+        account__code=Coalesce(linked_code, Value("4200")),
     )
     if date_from:
         lines = lines.filter(entry__entry_date__gte=date_from)

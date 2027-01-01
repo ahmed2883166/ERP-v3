@@ -13,6 +13,7 @@ from django.test import TestCase
 from accounting.services import get_account, seed_default_chart
 from core.clock import today as clock_today
 from core.services import create_company_with_setup
+from core.test_support import open_rollover_periods
 from core.testing import unique_company_name
 from treasury.models import TreasuryAccount, TreasuryTransaction
 from treasury.services import post_treasury_transaction
@@ -22,6 +23,8 @@ class NoFutureCashMovementTests(TestCase):
     def setUp(self):
         # شركة بسيطة بلا تفعيل أنشطة: الاختبار على خدمة الخزينة مباشرة.
         self.company = create_company_with_setup(name=unique_company_name())
+        # عبور رأس السنة: بيانات ٢٠٢٦ تحتاج فترتها مفتوحة (إعداد اختبارات فقط).
+        open_rollover_periods(self.company)
         seed_default_chart(self.company)
         self.branch = self.company.branches.filter(is_main=True).first()
         self.user = None

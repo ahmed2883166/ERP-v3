@@ -112,6 +112,9 @@ class SalaryIncreaseContractTypeTests(TestCase):
         self.assertEqual(decision.lines.get().contract_type, "permanent")
 
         # تغيير نوع عقد الموظف بعدين لا يغيّر ما وُثّق في القرار.
+        # إعادة القراءة: القرار قد يكون طبّق الراتب الجديد في القاعدة، والنسخة
+        # القديمة في الذاكرة تجعل حارس «لا تعدّل الراتب الأساسي مباشرة» يرفض.
+        self.permanent.refresh_from_db()
         self.permanent.contract_type = "fixed"
         self.permanent.save(update_fields=("contract_type",))
         self.assertEqual(decision.lines.get().contract_type, "permanent")

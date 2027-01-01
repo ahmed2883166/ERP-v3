@@ -7,8 +7,6 @@
 اختبارات فقط، بلا أي تغيير في سلوك المنتج.
 """
 
-from django.utils import timezone
-
 
 def open_rollover_periods(company):
     """يفتح الفترات المحاسبية للسنة السابقة والحالية للشركة.
@@ -26,7 +24,9 @@ def open_rollover_periods(company):
     # سنتها الحالية فتصطدم بقيد عدم التداخل — لا نضيف لها شيئًا.
     if int(getattr(company, "fiscal_year_start_month", 1) or 1) != 1:
         return company
-    current = timezone.localdate().year
+    from core.clock import today as clock_today
+
+    current = clock_today().year
     for year in (current - 1, current):
         if FiscalYear.objects.filter(company=company, name=str(year)).exists():
             continue

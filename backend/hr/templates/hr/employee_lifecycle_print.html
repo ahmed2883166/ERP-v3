@@ -34,6 +34,7 @@
   .head > div:first-child { width: 58%; word-wrap: break-word; overflow-wrap: anywhere; }
   .head > div:last-child { width: 42%; text-align: left; }
   .company-name { font-size: 17px; font-weight: 800; color: #1f4e79; }
+  .company-logo { max-height: 58px; max-width: 170px; object-fit: contain; margin-bottom: 2px; }
   .company-meta { color: #475467; font-size: 11px; margin-top: 3px; }
   .doc-title { text-align: left; }
   .doc-title .title { font-size: 16px; font-weight: 800; }
@@ -82,6 +83,7 @@
 <section class="sheet">
   <div class="head">
     <div>
+      {% if company.logo %}<img class="company-logo" src="{{ company.logo }}" alt="{{ company.name }}">{% endif %}
       <div class="company-name">{{ company.name }}</div>
       <div class="company-meta">
         {% if company.tax_number %}الرقم الضريبي: {{ company.tax_number }}{% endif %}

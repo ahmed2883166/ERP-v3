@@ -217,5 +217,8 @@ class PurchaseReturnsChainTests(TestCase):
             unit_cost=Decimal("100"),
             tax_rate=Decimal("14"),
         )
-        with self.assertRaises(Exception):
+        # الرفض المطلوب هو رفض الكمية بلا مخزون كافٍ — برسالة تحقق محددة،
+        # لا أي استثناء. `assertRaises(Exception)` هنا كان يمرّ على انهيار
+        # داخلي (TypeError) بنفس سهولة التحقق، فلا يثبت شيئًا.
+        with self.assertRaisesRegex(ValueError, "الكمية المتاحة من صنف مردود غير كافية لإلغاء الاستلام"):
             post_purchase_return(pr4, user=self.user)

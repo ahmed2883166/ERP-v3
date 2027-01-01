@@ -247,7 +247,9 @@ class SalesReturnsChainTests(TestCase):
         period.is_closed = True
         period.save(update_fields=["is_closed"])
         try:
-            with self.assertRaises(Exception):
+            # الرفض المطلوب هو رفض الفترة المقفلة برسالتها، لا أي استثناء:
+            # `assertRaises(Exception)` كان يمرّ على انهيار داخلي كذلك.
+            with self.assertRaisesRegex(ValueError, "مقفلة — لا يمكن الترحيل بتاريخ"):
                 self._sales_return(closed_invoice, [(closed_line, self.p1, 1, 500)], datetime.date(YEAR, 1, 19))
         finally:
             period.is_closed = False

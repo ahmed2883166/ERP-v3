@@ -743,9 +743,11 @@ def _stock_surplus_net(company, date_from, date_to, branch=None):
     5200؛ نأخذ صافي 4200 في تلك القيود فقط، فلا يدخل في الحساب أي إيراد
     آخر على 4200 (خدمات، مبيعات متنوعة).
     """
+    # كود إيراد فائض الجرد من ربط الشركة، لا 4200 المحفور: شركة بدليل
+    # مخصص كانت خسارة/فائض الجرد تظهر بصفر في القائمة.
     lines = effective_journal_lines(company).filter(
         entry__source_type="stock_adjustment",
-        account__code="4200",
+        account__code=linked_account_code(company, "bank_income_account", "4200"),
     )
     if date_from:
         lines = lines.filter(entry__entry_date__gte=date_from)

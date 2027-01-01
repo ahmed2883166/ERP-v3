@@ -36,6 +36,7 @@ from accounting.services import (
     general_expense_account,
     get_or_create_account,
     insurance_payable_account,
+    linked_account_code,
     insurance_payable_account_for_seeding,
     employee_loan_receivable_account_for_seeding,
     payroll_expense_account_for_seeding,
@@ -5023,7 +5024,9 @@ def _open_insurance_debt(company, employee):
         JournalLine.objects.filter(
             entry__company=company,
             entry__status__in=(JournalEntry.Status.POSTED, JournalEntry.Status.REVERSED),
-            account__code="1156",
+            # كود «مديونية تأمينات الموظف» من ربط الشركة، لا 1156 المحفور:
+            # شركة بدليل مخصص كان رصيد مديونية موظفيها يطلع صفرًا.
+            account__code=linked_account_code(company, "employee_insurance_receivable_account", "1156"),
         )
         .filter(employee_q)
         .aggregate(debit=Sum("debit"), credit=Sum("credit"))

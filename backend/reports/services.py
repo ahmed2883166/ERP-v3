@@ -13,6 +13,7 @@ from django.core.exceptions import ValidationError
 from django.db.models import Count, DecimalField, F, OuterRef, Q, Subquery, Sum
 from django.db.models.functions import Coalesce
 
+from accounting.journal_sources import document_type as journal_document_type
 from accounting.models import AccountingSettings, ChartOfAccount, JournalEntry, JournalLine
 from accounting.services import (
     EFFECTIVE_STATUSES,
@@ -10357,6 +10358,10 @@ def general_ledger(company, account, date_from, date_to, branch=None, page=None,
         "debit",
         "credit",
         "id",
+        # مصدر القيد: بيان السطر يفتح المستند الأصلي مباشرة (فاتورة/سند)
+        # بدل ما يعدّي على شاشة القيود. القيد اليدوي بلا مصدر يبقى نصًا.
+        "entry__source_type",
+        "entry__source_id",
     )
     ordered = period.order_by("entry__entry_date", "entry__id", "id")
     pagination = None
@@ -10371,7 +10376,7 @@ def general_ledger(company, account, date_from, date_to, branch=None, page=None,
         offset = (page - 1) * page_size
         rows = list(ordered.values_list(*cols)[offset : offset + page_size])
         if rows:
-            f_date, _n, f_eid, _s, _d, _ed, _dr, _cr, f_lid = rows[0]
+            f_date, _n, f_eid, _s, _d, _ed, _dr, _cr, f_lid, _st, _sid = rows[0]
             _pre = period.filter(
                 Q(entry__entry_date__lt=f_date)
                 | Q(entry__entry_date=f_date, entry__id__lt=f_eid)
@@ -10393,7 +10398,7 @@ def general_ledger(company, account, date_from, date_to, branch=None, page=None,
         rows = ordered.values_list(*cols).iterator(chunk_size=5000)
         running = opening
     lines = []
-    for e_date, e_number, e_id, e_status, l_desc, e_desc, debit, credit, _lid in rows:
+    for e_date, e_number, e_id, e_status, l_desc, e_desc, debit, credit, _lid, e_src_type, e_src_id in rows:
         running += _signed_balance(account.kind, debit, credit)
         lines.append(
             {
@@ -10405,6 +10410,10 @@ def general_ledger(company, account, date_from, date_to, branch=None, page=None,
                 "debit": _money(debit),
                 "credit": _money(credit),
                 "balance": _money(running),
+                # نوع ورقة المستند الأصلي ("" لقيد بلا مستند) ورقمه — الواجهة
+                # تبني منهما رابط «فتح المستند» على بيان السطر.
+                "source_document_type": journal_document_type(e_src_type or ""),
+                "source_id": str(e_src_id or ""),
             }
         )
     result = {

@@ -1,6 +1,7 @@
 // دفتر الأستاذ العام لحساب واحد: رصيد افتتاحي + حركات برصيد متحرك.
 // الرصيد في الاتجاه الطبيعي للحساب؛ القيد المعكوس يصفّر أثره.
 import { useState } from "react";
+import { sourceDocumentUrl } from "../../journalSources";
 import { fmtDateDMY } from "../../dates";
 import { Link } from "react-router-dom";
 import {
@@ -25,6 +26,9 @@ interface LedgerLine {
   entry_number: string;
   entry_id: number;
   entry_status: string;
+  /** نوع ورقة المستند الأصلي ("" لقيد بلا مستند) ورقمه — بيان السطر يفتحه. */
+  source_document_type?: string;
+  source_id?: string;
   description: string;
   debit: string;
   credit: string;
@@ -270,7 +274,21 @@ export function GeneralLedgerPage() {
                           </Link>
                           {line.entry_status === "REVERSED" ? " (معكوس)" : ""}
                         </td>
-                        <td>{line.description || "—"}</td>
+                        <td>
+                          {/* البيان نفسه رابط للمستند الأصلي حين يكون للقيد مستند؛
+                              القيد اليدوي يبقى نصًا عاديًا. */}
+                          {(() => {
+                            const docUrl = sourceDocumentUrl(line);
+                            const text = line.description || "—";
+                            return docUrl ? (
+                              <Link className="entry-link" to={docUrl} title="فتح المستند الأصلي">
+                                {text}
+                              </Link>
+                            ) : (
+                              text
+                            );
+                          })()}
+                        </td>
                         <td className={isZero(line.debit) ? "num is-empty" : "num"}>
                           {isZero(line.debit) ? "–" : fmtMoney(line.debit)}
                         </td>

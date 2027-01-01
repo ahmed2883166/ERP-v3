@@ -31,7 +31,6 @@ from treasury.models import TreasuryTransaction
 from treasury.services import post_treasury_transaction, reverse_treasury_transaction
 
 from .models import (
-    PETTY_CASH_ACCOUNT_CODE,
     PettyCashCount,
     PettyCashCustodianHandover,
     PettyCashExpense,
@@ -121,22 +120,20 @@ def _petty_cash_account(company):
 
     from treasury.models import TreasuryAccount
 
-    account, _ = ChartOfAccount.objects.get_or_create(
-        company=company,
-        code=PETTY_CASH_ACCOUNT_CODE,
-        defaults={"name_ar": "صندوق النثريات", "kind": ChartOfAccount.Kind.ASSET},
-    )
+    # الحساب من ربط الشركة أولًا (1020 افتراضيًا) — الكود المحفور كان يفتح
+    # الصندوق على حساب آخر أو ينشئ 1020 في دليل لا يعرفه.
+    from accounting.services import petty_cash_account
+
+    account = petty_cash_account(company)
     if account.kind != ChartOfAccount.Kind.ASSET:
         raise ValidationError(
-            f"حساب {PETTY_CASH_ACCOUNT_CODE} «{account.name_ar}» نوعه غير أصل — صندوق النثريات يحتاج حساب أصول (نقدية)."
+            f"حساب {account.code} «{account.name_ar}» نوعه غير أصل — صندوق النثريات يحتاج حساب أصول (نقدية)."
         )
     if not account.is_active:
-        raise ValidationError(
-            f"حساب {PETTY_CASH_ACCOUNT_CODE} «{account.name_ar}» موقوف — أعِد تنشيطه أو اربط حسابًا آخر."
-        )
+        raise ValidationError(f"حساب {account.code} «{account.name_ar}» موقوف — أعِد تنشيطه أو اربط حسابًا آخر.")
     if TreasuryAccount.objects.filter(company=company, account=account).exists():
         raise ValidationError(
-            f"حساب {PETTY_CASH_ACCOUNT_CODE} «{account.name_ar}» مرتبط بحساب خزينة — "
+            f"حساب {account.code} «{account.name_ar}» مرتبط بحساب خزينة — "
             "صندوق النثريات يحتاج حسابًا مستقلًا عن حسابات الخزينة."
         )
     return account
@@ -978,7 +975,10 @@ def petty_cash_ledger_summary(company) -> dict:
                 "balance": str(balance),
             }
         )
-    account = ChartOfAccount.objects.filter(company=company, code=PETTY_CASH_ACCOUNT_CODE).first()
+    from accounting.services import petty_cash_account_code
+
+    gl_code = petty_cash_account_code(company)
+    account = ChartOfAccount.objects.filter(company=company, code=gl_code).first()
     gl_balance = ZERO
     if account is not None:
         agg = (
@@ -988,7 +988,7 @@ def petty_cash_ledger_summary(company) -> dict:
     return {
         "funds": rows,
         "funds_total": str(total),
-        "gl_account_code": PETTY_CASH_ACCOUNT_CODE,
+        "gl_account_code": gl_code,
         "gl_balance": str(gl_balance),
         "difference": str(total - gl_balance),
         "reconciled": total == gl_balance,

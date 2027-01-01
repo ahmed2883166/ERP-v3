@@ -846,6 +846,17 @@ class AccountingSettings(models.Model):
         verbose_name="حساب إيداعات في الطريق",
         related_name="settings_deposits_in_transit",
     )
+    # صندوق النثريات (1020): كان الكود محفورًا في petty_cash/services.py
+    # ويُنشئ الحساب عند الحاجة، فشركة بدليل مخصص تفتح صندوقًا على حساب آخر
+    # أو تنشئ 1020 في دليلها بلا داعٍ.
+    petty_cash_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب صندوق النثريات",
+        related_name="settings_petty_cash",
+    )
     # تكاليف المشاريع (6300): مصروف مباشر على مشروع مقاولات — صرفية،
     # مصروف مباشر، إتلاف مواد على مشروع، ودفعة مقاول باطن بلا شهادة.
     # كان الكود محفورًا في مسارات المقاولات وget_or_create_account كان

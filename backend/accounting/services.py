@@ -816,6 +816,7 @@ EXPIRED_PACKAGE_REVENUE_CODE = "4315"
 UNCLASSIFIED_RECEIPT_CODE = "2190"
 # «إيداعات في الطريق» — أصل بطبيعته، لا يُقيَّد دائنًا في قيد جديد.
 DEPOSITS_IN_TRANSIT_CODE = "1990"
+PETTY_CASH_CODE = "1020"
 INTER_BRANCH_CLEARING_CODE = "1900"
 WIP_CODE = "1240"
 DELIVERED_NOT_INVOICED_CODE = "1210"
@@ -879,6 +880,7 @@ ACCOUNT_SETTING_LABELS = {
     "medical_revenue_account": "إيرادات الخدمات الطبية",
     "unclassified_receipt_account": "القبض غير المصنّف",
     "deposits_in_transit_account": "إيداعات في الطريق",
+    "petty_cash_account": "صندوق النثريات",
     "inter_branch_clearing_account": "جارٍ بين الفروع",
     "work_in_progress_account": "أعمال تحت التنفيذ",
     "delivered_not_invoiced_account": "بضاعة مسلّمة لم تُفوتر",
@@ -1248,6 +1250,20 @@ def unclassified_receipt_account(company: Company) -> ChartOfAccount:
     التزام حتى يُصنَّف القبض — لا أصل، وإلا ظهرت أصول سالبة.
     """
     return _control_account(company, "unclassified_receipt_account", UNCLASSIFIED_RECEIPT_CODE)
+
+
+def petty_cash_account_code(company: Company) -> str:
+    """كود صندوق النثريات للشركة — قراءة بلا إنشاء (للقراءة والتقارير)."""
+    return linked_account_code(company, "petty_cash_account", PETTY_CASH_CODE)
+
+
+def petty_cash_account(company: Company) -> ChartOfAccount:
+    """صندوق النثريات (1020): الربط إن وُجد، وإلا الكود القياسي يُنشأ عند الحاجة.
+
+    مسار الإنشاء/التجهيز يحتفظ بسلوكه القديم (إنشاء الحساب عند غيابه) حتى
+    لا تتوقف أول عملية صندوق في شركة على دليل قديم، لكنه يحترم الربط أولًا.
+    """
+    return _control_account_or_create(company, "petty_cash_account", PETTY_CASH_CODE)
 
 
 def deposits_in_transit_account(company: Company) -> ChartOfAccount:

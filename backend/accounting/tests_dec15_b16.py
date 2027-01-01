@@ -50,6 +50,11 @@ class EarlyFiscalYearCloseTests(TestCase):
     def test_superuser_can_close_early_with_explicit_flag(self):
         self.user.is_superuser = True
         self.user.save(update_fields=["is_superuser"])
+        # شرط التست: السنة المقفلة هي الأقدم. سنوات أقدم تأتي الآن من إعداد
+        # الشركة (عبور رأس السنة) فتزيلها التست صراحةً.
+        from core.models import FiscalYear
+
+        FiscalYear.objects.filter(company=self.company, start_date__lt=self.fy.start_date).delete()
         fy, entry = close_fiscal_year(self.company, self.fy, user=self.user, allow_early_close=True)
         self.assertTrue(fy.is_closed)
         logged = AuditLog.objects.filter(resource_type="fiscal_year", action="close", object_id=fy.pk).latest("id")

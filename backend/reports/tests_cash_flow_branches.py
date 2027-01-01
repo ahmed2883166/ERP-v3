@@ -19,6 +19,8 @@ from accounting.services import (
     trial_balance,
 )
 from accruals.services import record_accrual
+from core.test_support import drop_older_fiscal_years
+from core.test_support import open_rollover_periods
 from core.models import Branch, FiscalYear, User
 from core.services import create_company_with_setup, create_fiscal_year
 from modules.services import activate_core_modules
@@ -32,6 +34,8 @@ D2 = datetime.date(Y, 12, 31)
 
 def _setup(username):
     company = create_company_with_setup(name="شركة تدفقات")
+    # عبور رأس السنة: قيود ٢٠٢٦ تحتاج فترتها مفتوحة (إعداد اختبارات فقط).
+    open_rollover_periods(company)
     seed_default_chart(company)
     activate_core_modules(company)
     roles = seed_default_roles(company)
@@ -52,6 +56,9 @@ def _net(rows, code):
     return Decimal("0")
 
 
+# الساعة مثبتة على آخر السنة: التستات بتحرّك العكس إلى يونيو من السنة
+# الحالية، ويوم أول يناير يُرفض كتاريخ مستقبلي.
+@override_settings(TEST_TODAY=datetime.date(Y, 12, 31))
 class BranchCashFlowTests(TestCase):
     def setUp(self):
         self.company, self.main, self.second, self.user = _setup("cf1")
@@ -185,6 +192,7 @@ class ClosingAcrossBranchesTests(TestCase):
     def _close_after_year_end(self):
         year = self._fy()
         with override_settings(TEST_TODAY=year.end_date + datetime.timedelta(days=1)):
+            drop_older_fiscal_years(self.company, year)
             return close_fiscal_year(self.company, year, user=self.user)
 
     def setUp(self):

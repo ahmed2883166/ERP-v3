@@ -20,6 +20,7 @@ from django.test import TestCase
 from accounting.closing import close_fiscal_year
 from accounting.services import post_journal, trial_balance
 from accounting.tests import make_company
+from core.test_support import drop_older_fiscal_years
 from core.services import create_fiscal_year
 from reports.services import balance_sheet, balance_sheet_comparison
 
@@ -82,6 +83,7 @@ class ClosedYearBalanceSheetTests(TestCase):
     def test_closed_year_result_sits_in_equity_not_in_net_income_line(self):
         ledger_before = self._ledger_net_income(2025)
         self.assertEqual(ledger_before, Decimal("600"))
+        drop_older_fiscal_years(self.company, self.fy25)
         close_fiscal_year(self.company, self.fy25)
 
         bs = balance_sheet(self.company, datetime.date(2025, 12, 31))

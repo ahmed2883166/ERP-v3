@@ -4,6 +4,7 @@ from decimal import Decimal
 
 from django.test import TestCase
 
+from core.test_support import open_rollover_periods
 from core.services import create_company_with_setup
 from reports.services import stock_report
 from retail.costing import receive_stock, stock_value, stock_values_for_rows
@@ -14,6 +15,8 @@ from warehouses.models import Warehouse
 class StockReportBatchTests(TestCase):
     def setUp(self):
         self.company = create_company_with_setup(name="شركة تقرير المخزون", currency_code="EGP", country="EG")
+        # عبور رأس السنة: قيود ٢٠٢٦ تحتاج فترتها مفتوحة (إعداد اختبارات فقط).
+        open_rollover_periods(self.company)
         self.branch = self.company.branches.filter(is_main=True).first()
         self.main_wh = Warehouse.objects.create(
             company=self.company, branch=self.branch, code="MAIN", name="رئيسي", is_default=True

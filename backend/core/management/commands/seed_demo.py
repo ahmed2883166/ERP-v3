@@ -25,7 +25,7 @@ from django.utils import timezone
 from accounting.models import ChartOfAccount, JournalEntry
 from accounting.services import get_account, seed_default_chart
 from core.entitlements import EntitlementError
-from core.models import Branch, Company, User
+from core.models import Branch, Company, Period, User
 from core.services import create_company_with_setup, create_fiscal_year
 from hr.models import Employee
 from hr.services import seed_company_hr_defaults
@@ -252,6 +252,25 @@ class Command(BaseCommand):
         except Exception as exc:  # noqa: BLE001 - رسالة عربية تقول أين توقفنا
             raise CommandError("توقفت عند: " + label + " — " + str(exc)) from exc
 
+    def _opening_date(self, company, today, days_back=60):
+        """تاريخ الرصيد الافتتاحي داخل فترة مفتوحة فعلًا.
+
+        كان «النهاردة − ٦٠ يوم»؛ في أول ٦٠ يوم من سنة جديدة يقع في السنة
+        السابقة التي لا فترات مفتوحة لها، فيرفض الترحيل. التاريخ يُقصّ على
+        بداية أول فترة مفتوحة، ولو مفيش فترة مفتوحة يُترك كما هو (الشركة
+        تُنشأ بسنة مالية مفتوحة قبل هذه المرحلة).
+        """
+        computed = today - timedelta(days=days_back)
+        first_open = (
+            Period.objects.filter(fiscal_year__company=company, is_closed=False)
+            .order_by("start_date")
+            .values_list("start_date", flat=True)
+            .first()
+        )
+        if first_open is None:
+            return computed
+        return max(computed, first_open)
+
     def _company(self, name, today):
         company = create_company_with_setup(name=name, currency_code="EGP", country="EG")
         company.tax_number = "512-847-963"
@@ -285,6 +304,12 @@ class Command(BaseCommand):
                 + "\nركّب ترخيصًا يشملها (أو شغّل بـLICENSE_ENFORCEMENT=off على قاعدة اختبار) ثم أعد الزرع."
             )
         seed_company_hr_defaults(company)
+        # السنة السابقة مفتوحة أيضًا: كل تواريخ الزرع مشتقة من «النهاردة − N»
+        # (رصيد افتتاحي −٦٠، فواتير −٤٤)، وفي أول أسابيع السنة الجديدة تقع في
+        # السنة السابقة، فبلا فترات مفتوحة لها يرفض الترحيل.
+        previous_year = today.year - 1
+        if not company.fiscal_years.filter(start_date__year=previous_year).exists():
+            create_fiscal_year(company, previous_year)
         create_fiscal_year(company, today.year)
         self._say("الشركة: " + company.name + " — السنة المالية " + str(today.year))
         return company
@@ -386,7 +411,7 @@ class Command(BaseCommand):
                 product=product,
                 quantity=Decimal(quantity),
                 unit_cost=Decimal(cost),
-                opening_date=today - timedelta(days=60),
+                opening_date=self._opening_date(company, today),
                 warehouse=warehouse,
                 notes="رصيد افتتاحي تجريبي",
                 created_by=user,

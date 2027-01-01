@@ -14,7 +14,7 @@
 import datetime
 from decimal import Decimal
 
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from rest_framework.test import APIClient
 
 from django.db.models import Sum
@@ -46,6 +46,10 @@ AFTER_REVERSAL = datetime.date(2026, 12, 31)
 
 def make_company():
     company = create_company_with_setup(name=unique_company_name())
+    # عبور رأس السنة: فتح فترات السنة السابقة والقادمة (إعداد اختبارات فقط).
+    from core.test_support import open_rollover_periods
+
+    open_rollover_periods(company)
     seed_default_chart(company)
     activate_core_modules(company)
     activate_activity(company, "retail")
@@ -166,6 +170,9 @@ class RefundReversedAsOfTests(TestCase):
         )
         return Decimal(str(payload[self.invoice.pk]["excess_amount"]))
 
+    # «النهاردة» مثبتة داخل ٢٠٢٦: تاريخ العكس هو يوم التشغيل، وبلا تثبيت
+    # يقع العكس في ٢٠٢٧ فلا يظهر في خريطة ٣١ ديسمبر ٢٠٢٦.
+    @override_settings(TEST_TODAY=datetime.date(2026, 12, 20))
     def test_refund_reversed_later_still_shows_in_the_earlier_map(self):
         self.invoice = self._posted_invoice()
         self._pay(self.invoice, "200")
@@ -196,6 +203,9 @@ class RefundReversedAsOfTests(TestCase):
         ).aggregate(debit=Sum("debit"), credit=Sum("credit"))
         return (agg["credit"] or Decimal("0")) - (agg["debit"] or Decimal("0"))
 
+    # «النهاردة» مثبتة داخل ٢٠٢٦: تاريخ العكس هو يوم التشغيل، وبلا تثبيت
+    # يقع العكس في ٢٠٢٧ فلا يظهر في خريطة ٣١ ديسمبر ٢٠٢٦.
+    @override_settings(TEST_TODAY=datetime.date(2026, 12, 20))
     def test_aging_before_the_reversal_matches_the_ledger_for_that_date(self):
         self.invoice = self._posted_invoice()
         self._pay(self.invoice, "200")

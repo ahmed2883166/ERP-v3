@@ -16,6 +16,7 @@ from django.test import TestCase
 from django.utils import timezone
 
 from accounting.services import seed_default_chart
+from core.test_support import open_rollover_periods
 from core.models import Branch, User
 from core.services import create_company_with_setup
 from core.testing import unique_company_name
@@ -32,6 +33,8 @@ class NrvWarehouseScopeTests(TestCase):
     @classmethod
     def setUpTestData(cls):
         company = create_company_with_setup(name=unique_company_name(), currency_code="EGP", country="EG")
+        # عبور رأس السنة: قيود ٢٠٢٦ تحتاج فترتها مفتوحة (إعداد اختبارات فقط).
+        open_rollover_periods(company)
         seed_default_chart(company)
         activate_core_modules(company)
         roles = seed_default_roles(company)

@@ -9,26 +9,30 @@
 import datetime
 from decimal import Decimal
 
-from django.test import TestCase
+from django.test import TestCase, override_settings
 
 from accounting.models import ChartOfAccount
 from accounting.services import effective_journal_lines
 from purchasing.tests import make_company
 from rest_framework.test import APIClient
 from tax.models import VatFilingPenaltyPolicy, VatReturn
-from tax.services import _assess_late_filing_penalty, submit_vat_return
+from tax.services import _assess_late_filing_penalty, clock_today, submit_vat_return
 
 
 def _account(company, code, name, kind):
     return ChartOfAccount.objects.get_or_create(company=company, code=code, defaults={"name_ar": name, "kind": kind})[0]
 
 
+# الساعة مثبتة على آخر ٢٠٢٦: التستات بتبني إقرارات بتاريخ اليوم − ٥ و− ٣٠
+# يومًا وتقارن التأخير مقابل استحقاق period_end + ١٥ يومًا. يوم أول يناير
+# بتقع الفترتان في ديسمبر، فيختلّ أيّهما متأخر وأيّهما في الموعد.
+@override_settings(TEST_TODAY=datetime.date(2026, 12, 31))
 class VatFilingPenaltyTests(TestCase):
     def setUp(self):
         self.company, self.branch, self.user = make_company()
 
     def _return(self, days_ago):
-        end = datetime.date.today() - datetime.timedelta(days=days_ago)
+        end = clock_today() - datetime.timedelta(days=days_ago)
         return VatReturn.objects.create(
             company=self.company,
             period_key=end.strftime("%Y-%m"),
@@ -103,7 +107,7 @@ class VatFilingPenaltyTests(TestCase):
         vat_return.net_payable = Decimal("1000")
         self._policy(fixed="500", percent="2")
         days_late, penalty = _assess_late_filing_penalty(
-            vat_return, datetime.date.today() - datetime.timedelta(days=45), user=self.user
+            vat_return, clock_today() - datetime.timedelta(days=45), user=self.user
         )
         self.assertEqual(days_late, 45)
         # شهران تأخير (٤٥ يومًا = شهر وجزء) ⇒ ٥٠٠ + ١٠٠٠ × ٢٪ × ٢

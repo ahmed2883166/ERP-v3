@@ -12,6 +12,7 @@ from django.test import TestCase
 
 from accounting.models import AccountingSettings, ChartOfAccount
 from accounting.services import seed_default_chart
+from core.test_support import open_rollover_periods
 from core.services import create_company_with_setup
 from reports.services import _restaurant_tax_totals
 
@@ -19,6 +20,8 @@ from reports.services import _restaurant_tax_totals
 class RestaurantTaxReadOnlyTests(TestCase):
     def test_missing_accounts_are_not_created_by_reading(self):
         company = create_company_with_setup(name="شركة مطعم بلا حسابي الضريبة")
+        # عبور رأس السنة: قيود ٢٠٢٦ تحتاج فترتها مفتوحة (إعداد اختبارات فقط).
+        open_rollover_periods(company)
         seed_default_chart(company)
         # الهجرة accounting/0041 تربط 2100/2130 في إعدادات المحاسبة بـPROTECT،
         # فحذف الحساب مستحيل وهو مربوط. شركة قديمة بلا الحسابين تكون بلا ربط

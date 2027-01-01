@@ -5,7 +5,7 @@ import calendar
 import datetime
 from decimal import Decimal
 
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from rest_framework.test import APIClient
 
 from accounting.models import JournalEntry, JournalLine
@@ -37,6 +37,14 @@ def _month_bounds():
     )
 
 
+# «النهاردة» مثبتة على آخر يوم في الشهر الحالي: إيصالات التست مؤرَّخة بأيام
+# ٥/٢٨ من الشهر الجاري، وفي أول الشهر تكون مستقبلية فيرفضها حارس «لا مستند
+# بتاريخ لم يأت بعد». التثبيت لا يغيّر أي رقم متوقع.
+_TODAY = datetime.date.today()
+_MONTH_END = datetime.date(_TODAY.year, _TODAY.month, calendar.monthrange(_TODAY.year, _TODAY.month)[1])
+
+
+@override_settings(TEST_TODAY=_MONTH_END)
 class ReconciliationTests(TestCase):
     def setUp(self):
         self.company, self.user = make_company()

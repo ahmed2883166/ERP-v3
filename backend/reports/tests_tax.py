@@ -12,6 +12,7 @@ from django.test import TestCase
 from rest_framework.test import APIClient
 
 from accounting.services import get_account, seed_default_chart
+from core.test_support import open_rollover_periods
 from core.models import User
 from core.services import create_company_with_setup, create_fiscal_year
 from core.testing import unique_company_name
@@ -65,6 +66,8 @@ def make_tax_company(country="EG", currency="EGP", username="admin"):
         currency_code=currency,
         country=country,
     )
+    # عبور رأس السنة: قيود ٢٠٢٦ تحتاج فترتها مفتوحة (إعداد اختبارات فقط).
+    open_rollover_periods(company)
     seed_default_chart(company)
     activate_core_modules(company)
     activate_activity(company, "retail")

@@ -664,7 +664,6 @@ def refresh_country_reference_data(company):
     from django.db.models.deletion import ProtectedError
 
     from accounting.models import ChartOfAccount
-    from accounting.services import seed_missing_chart_accounts
     from accounting.statement_class import derive_statement_class
     from countries.services import chart_for_seed
     from tax.models import TaxCode, WithholdingTaxRate
@@ -679,6 +678,9 @@ def refresh_country_reference_data(company):
     except ProtectedError:
         WithholdingTaxRate.objects.filter(company=company).update(is_active=False)
 
+    # لا بذر حسابات في شجرة شركة قائمة: قاعدة ٩ ديسمبر — البرنامج لا يزرع
+    # حسابات في دليل العميل، والحسابات تأتي من الربط. الأكواد الموجودة
+    # تُحدَّث في مكانها فقط، وأي كود جديد في الحزمة لا يُضاف.
     accounts = {account.code: account for account in ChartOfAccount.objects.filter(company=company)}
     for code, name, kind in chart_for_seed(company.country):
         account = accounts.get(code)
@@ -690,7 +692,5 @@ def refresh_country_reference_data(company):
             account.kind = str(kind)
             account.statement_class = statement_class
             account.save(update_fields=["name_ar", "kind", "statement_class"])
-    seed_missing_chart_accounts(company, set(accounts))
-
     seed_tax_codes(company)
     seed_wht_rates(company)

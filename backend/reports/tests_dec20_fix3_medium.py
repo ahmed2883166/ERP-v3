@@ -10,6 +10,7 @@ from django.test import TestCase
 from accounting.closing import close_fiscal_year
 from accounting.services import get_account, get_or_create_account, post_journal
 from accounting.tests import make_company
+from core.test_support import drop_older_fiscal_years
 from core.services import create_fiscal_year
 from reports.services import balance_sheet, balance_sheet_comparison, financial_ratios, income_statement
 
@@ -86,6 +87,7 @@ class Fix3StatementsMediumTests(TestCase):
                 ],
                 day=datetime.date(year, 6, 15),
             )
+        drop_older_fiscal_years(self.company, fy25)
         close_fiscal_year(self.company, fy25)
         close_fiscal_year(self.company, fy26)
         cmp = balance_sheet_comparison(self.company, datetime.date(2025, 12, 31), 2024)

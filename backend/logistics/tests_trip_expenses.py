@@ -6,6 +6,7 @@
 رخصة/تأمين/صيانة دورية.
 """
 
+import datetime
 from decimal import Decimal
 
 from accounting.models import JournalLine
@@ -232,12 +233,14 @@ class TripProfitabilityTests(TripExpenseBase):
             vehicle=self.vehicle_obj,
             origin="طنطا",
             destination="المنصورة",
-            trip_date=self.today.replace(month=1, day=15),
+            # رحلة قديمة خارج الفترة: بفارق أيام من «النهاردة» لا بشهر ثابت
+            # (في يناير يصبح «١ فبراير» بعد «١ يناير» فتصير الفترة معكوسة).
+            trip_date=self.today - datetime.timedelta(days=60),
             revenue=Decimal("3000"),
             distance_km=Decimal("100"),
         )
         report = trip_profitability_report(
-            self.company, date_from=self.today.replace(month=2, day=1), date_to=self.today
+            self.company, date_from=self.today - datetime.timedelta(days=30), date_to=self.today
         )
         self.assertEqual([row["id"] for row in report["by_trip"]], [self.trip.pk])
         self.assertNotIn(old_trip.pk, [row["id"] for row in report["by_trip"]])

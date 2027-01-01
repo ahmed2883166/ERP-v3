@@ -21,6 +21,7 @@ from rest_framework.test import APIClient
 
 from accounting.models import ChartOfAccount
 from accounting.services import seed_default_chart
+from core.test_support import open_rollover_periods
 from core.models import User
 from core.services import create_company_with_setup
 from core.testing import unique_company_name
@@ -34,6 +35,8 @@ from warehouses.models import Warehouse
 class NoExistenceDisclosureTests(TestCase):
     def setUp(self):
         self.company = create_company_with_setup(name=unique_company_name())
+        # عبور رأس السنة: قيود ٢٠٢٦ تحتاج فترتها مفتوحة (إعداد اختبارات فقط).
+        open_rollover_periods(self.company)
         seed_default_chart(self.company)
         activate_core_modules(self.company)
         activate_activity(self.company, "retail")

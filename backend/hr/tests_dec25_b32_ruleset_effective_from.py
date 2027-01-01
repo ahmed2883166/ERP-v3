@@ -25,18 +25,24 @@ class RulesetEffectiveFromTests(TestCase):
     def _open_ruleset(self):
         return PayrollRuleSet.objects.get(company=self.company, is_active=True, effective_to__isnull=True)
 
+    def _base_year(self):
+        """أقدم سنة مالية أنشأها إعداد الشركة (كانت ٢٠٢٦ ثابتة، وصارت تتبع ساعة التشغيل)."""
+        return FiscalYear.objects.filter(company=self.company).order_by("start_date").first().start_date.year
+
     def test_creating_an_older_fiscal_year_moves_the_ruleset_back(self):
-        # سنة ٢٠٢٦ موجودة من إنشاء الشركة، والقواعد تُبذر عليها.
-        self.assertTrue(FiscalYear.objects.filter(company=self.company, name="2026").exists())
+        # سنة الإعداد موجودة، والقواعد تُبذر عليها.
+        base = self._base_year()
+        self.assertTrue(FiscalYear.objects.filter(company=self.company, name=str(base)).exists())
         ruleset, created = seed_default_ruleset(self.company)
         self.assertTrue(created)
-        self.assertEqual(ruleset.effective_from, datetime.date(2026, 1, 1))
+        self.assertEqual(ruleset.effective_from, datetime.date(base, 1, 1))
 
         # استيراد سنة أقدم: السريان يمتد إليها.
-        create_fiscal_year(self.company, 2020)
-        self.assertEqual(self._open_ruleset().effective_from, datetime.date(2020, 1, 1))
+        create_fiscal_year(self.company, base - 6)
+        self.assertEqual(self._open_ruleset().effective_from, datetime.date(base - 6, 1, 1))
 
     def test_a_later_fiscal_year_does_not_move_the_ruleset(self):
+        base = self._base_year()
         seed_default_ruleset(self.company)
-        create_fiscal_year(self.company, 2027)
-        self.assertEqual(self._open_ruleset().effective_from, datetime.date(2026, 1, 1))
+        create_fiscal_year(self.company, base + 1)
+        self.assertEqual(self._open_ruleset().effective_from, datetime.date(base, 1, 1))

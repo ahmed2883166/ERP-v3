@@ -12,6 +12,7 @@ from django.test import TestCase
 
 from accounting.models import JournalEntry
 from accounting.services import seed_default_chart
+from core.test_support import open_rollover_periods
 from core.models import User
 from core.services import create_company_with_setup, create_fiscal_year
 from core.testing import unique_company_name
@@ -24,6 +25,8 @@ from retail.models import Product, SalesInvoice, SalesInvoiceLine, SalesReturn, 
 class _Base(TestCase):
     def setUp(self):
         self.company = create_company_with_setup(name=unique_company_name(), currency_code="EGP", country="EG")
+        # عبور رأس السنة: قيود ٢٠٢٦ تحتاج فترتها مفتوحة (إعداد اختبارات فقط).
+        open_rollover_periods(self.company)
         seed_default_chart(self.company)
         create_fiscal_year(self.company, 2026)
         self.branch = self.company.branches.filter(is_main=True).first()

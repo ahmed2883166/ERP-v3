@@ -7,7 +7,7 @@ from django.test import TestCase
 from rest_framework.test import APIClient
 
 from accounting.services import get_account, post_journal, seed_default_chart
-from core.models import FiscalYear, User
+from core.models import FiscalYear, Period, User
 from core.services import create_company_with_setup, create_fiscal_year
 from core.tests_branch_scoping import make_company
 
@@ -77,7 +77,14 @@ class Fixes18ATests(TestCase):
         resp = client.get("/api/core/periods/")
         self.assertEqual(resp.status_code, 200, resp.content)
         data = resp.data["results"] if isinstance(resp.data, dict) else resp.data
-        self.assertEqual(len(data), 12)
+        # عدد الفترات صار يتبع عدد السنوات المالية للشركة (سنوات الإعداد +
+        # ٢٠٢٦ المنشأة هنا)، فالمعروض هو فترات هذه الشركة وحدها، وفترات
+        # الشركة الأخرى لا تظهر إطلاقًا.
+        company_periods = Period.objects.filter(fiscal_year__company=self.company).count()
+        self.assertEqual(len(data), company_periods)
+        other_period_ids = set(Period.objects.filter(fiscal_year=other_fy).values_list("pk", flat=True))
+        returned_ids = {row["id"] for row in data}
+        self.assertFalse(other_period_ids & returned_ids)
         resp = client.get(f"/api/core/periods/?fiscal_year={fy.pk}")
         self.assertEqual(resp.status_code, 200, resp.content)
         data = resp.data["results"] if isinstance(resp.data, dict) else resp.data

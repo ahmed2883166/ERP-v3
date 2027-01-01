@@ -22,6 +22,10 @@ from treasury.models import TreasuryAccount
 
 def make_company():
     company = create_company_with_setup(name=unique_company_name())
+    # عبور رأس السنة: فتح فترات السنة السابقة والقادمة (إعداد اختبارات فقط).
+    from core.test_support import open_rollover_periods
+
+    open_rollover_periods(company)
     seed_default_chart(company)
     activate_core_modules(company)
     activate_activity(company, "medical")
@@ -681,7 +685,10 @@ class PaymentTests(MedicalBase):
 
         # فاتورة 1 مايو وتحصيل 15 مايو: تاريخ أصلي ماضٍ يسبق اليوم
         # (قاعدة بند 39: لا تحصيل قبل تاريخ فاتورته).
-        year = timezone.localdate().year
+        # سنة سابقة: بلا ذلك يصبح ١ مايو/١٥ مايو تواريخ مستقبلية في أول
+        # يناير، فيرفضها حارس «لا مستند بتاريخ لم يأت بعد». (فترة السنة
+        # السابقة مفتوحة في إعداد الاختبارات.)
+        year = timezone.localdate().year - 1
         self.today = str(datetime.date(year, 5, 1))
         _, posted, _ = self._full_visit()
         original_date = datetime.date(year, 5, 15)
@@ -825,7 +832,8 @@ class InsuranceClaimTests(MedicalBase):
         from medical.models import InsuranceClaim, VisitInvoice
 
         _, posted, _ = self._full_visit()
-        original_date = datetime.date(timezone.localdate().year, 5, 15)
+        # سنة سابقة: ١٥ مايو في السنة الحالية قد تكون مستقبلية في أول يناير.
+        original_date = datetime.date(timezone.localdate().year - 1, 5, 15)
         VisitInvoice.objects.filter(pk=posted["id"]).update(invoice_date=original_date)
         claim = self._submit(posted["id"])
         resp = self.client.post(

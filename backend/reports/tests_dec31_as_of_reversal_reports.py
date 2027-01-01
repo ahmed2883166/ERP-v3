@@ -21,6 +21,7 @@ from django.test import TestCase, override_settings
 
 from accounting.models import JournalLine
 from accounting.services import EFFECTIVE_STATUSES, get_account, post_journal, reverse_journal, seed_default_chart
+from core.test_support import open_rollover_periods
 from core.models import User
 from core.services import create_company_with_setup, create_fiscal_year
 from core.testing import unique_company_name
@@ -41,6 +42,8 @@ JAN_31 = datetime.date(2027, 1, 31)
 class _CompanyBase(TestCase):
     def setUp(self):
         self.company = create_company_with_setup(name=unique_company_name(), currency_code="EGP", country="EG")
+        # عبور رأس السنة: قيود ٢٠٢٦ تحتاج فترتها مفتوحة (إعداد اختبارات فقط).
+        open_rollover_periods(self.company)
         seed_default_chart(self.company)
         activate_core_modules(self.company)
         create_fiscal_year(self.company, 2026)

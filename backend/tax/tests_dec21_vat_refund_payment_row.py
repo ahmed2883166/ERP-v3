@@ -16,7 +16,7 @@ from django.test import TestCase
 
 from accounting.services import get_account, post_journal, seed_default_chart
 from core.models import User
-from core.services import create_company_with_setup
+from core.services import create_company_with_setup, create_fiscal_year
 from core.testing import unique_company_name
 from permissions.services import assign_role, seed_default_roles
 from tax.models import VatReturn, VatReturnPayment
@@ -30,6 +30,9 @@ JAN_END = datetime.date(2026, 1, 31)
 class VatRefundPaymentRowTests(TestCase):
     def setUp(self):
         self.company = create_company_with_setup(name=unique_company_name(), currency_code="EGP", country="EG")
+        # تواريخ السيناريو في ٢٠٢٦، والشركة تُنشأ اليوم فتحصل على سنة اليوم
+        # وحدها — تُفتح ٢٠٢٦ صريحًا كما كانت تُفتح قبل عبور السنة.
+        create_fiscal_year(self.company, 2026)
         seed_default_chart(self.company)
         self.branch = self.company.branches.filter(is_main=True).first()
         self.user = User.objects.create_user(

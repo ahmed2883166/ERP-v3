@@ -7,7 +7,7 @@
 import datetime
 from decimal import ROUND_HALF_UP, Decimal
 
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from rest_framework.test import APIClient
 
 from accounting.models import ChartOfAccount, JournalEntry, JournalLine
@@ -27,12 +27,21 @@ from reports.services import (
 )
 
 
+# ساعة مثبتة بعد يناير: التستات بتقارن «يناير السنة الحالية» بفترة سابقة،
+# والعكس لازم يقع في فترة تالية لشهر القيد. يوم أول يناير يصبح ١٠ يناير
+# تاريخًا مستقبليًا، و`reverse_journal` يأخذ max(اليوم، تاريخ القيد) فيقع
+# العكس في يناير نفسه ويصفر الشهر بدل ما يفضل كما وقع. الساعة المثبتة
+# تجعل السيناريو اللي التست بيوصفه متحققًا في أي يوم تشغيل.
+LATE_MARCH = datetime.date(datetime.date.today().year, 3, 31)
+
+
+@override_settings(TEST_TODAY=LATE_MARCH)
 class ComparisonTests(TestCase):
     def setUp(self):
         self.company, self.branch, self.user = make_company()
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
-        self.year = datetime.date.today().year
+        self.year = LATE_MARCH.year
         self.prior_year = self.year - 1
         create_fiscal_year(self.company, self.prior_year)
         self.jan_from = datetime.date(self.year, 1, 1)
@@ -347,7 +356,7 @@ class ComparisonTests(TestCase):
         self.assertEqual(jan_only["revenue"], "1000.00")
         self.assertEqual(jan_only["cogs"], "400.00")
         self.assertEqual(jan_only["net_income"], "600.00")
-        today = datetime.date.today()
+        today = LATE_MARCH
         full = income_statement(self.company, self.jan_from, today)
         self.assertEqual(full["revenue"], "0.00")
         self.assertEqual(full["cogs"], "0.00")

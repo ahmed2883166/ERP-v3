@@ -48,6 +48,11 @@ class ReopenEarlyClosedYearTests(TestCase):
 
     def test_reopen_works_while_year_end_is_still_in_the_future(self):
         self.assertGreater(self.fy.end_date, clock_today())  # إقفال مبكر
+        # شرط التست: السنة المقفلة هي الأقدم — نزيل السنوات الأقدم التي
+        # يفتحها إعداد الشركة الآن (عبور رأس السنة).
+        from core.models import FiscalYear
+
+        FiscalYear.objects.filter(company=self.company, start_date__lt=self.fy.start_date).delete()
         fy, entry = close_fiscal_year(self.company, self.fy, user=self.user, allow_early_close=True)
         self.assertTrue(fy.is_closed)
         self.assertIsNotNone(entry)

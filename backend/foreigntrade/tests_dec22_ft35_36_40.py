@@ -17,6 +17,7 @@ from accounting.services import accounting_settings, get_account, seed_default_c
 from core.clock import today as clock_today
 from core.models import Currency, User
 from core.services import create_company_with_setup
+from core.test_support import open_rollover_periods
 from modules.services import activate_activity, activate_core_modules
 from partners.models import Customer, Supplier
 from permissions.services import assign_role, seed_default_roles
@@ -47,6 +48,8 @@ TODAY = datetime.date(2026, 12, 20)
 class TradeStructuralBase(TestCase):
     def setUp(self):
         self.company = create_company_with_setup(name="شركة بناء مسارات")
+        # عبور رأس السنة: قيود ٢٠٢٦ تحتاج فترتها مفتوحة (إعداد اختبارات فقط).
+        open_rollover_periods(self.company)
         seed_default_chart(self.company)
         activate_core_modules(self.company)
         activate_activity(self.company, "foreigntrade")

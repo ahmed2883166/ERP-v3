@@ -30,6 +30,7 @@ from assets.models import Asset, AssetCategory
 from assets.services import seed_asset_categories
 from contracting.models import Project
 from contracting.services import project_cost_report
+from core.test_support import drop_older_fiscal_years
 from core.models import FiscalYear, User
 from core.services import create_company_with_setup, create_fiscal_year
 from hr.models import Employee, PayrollRuleSet
@@ -66,6 +67,10 @@ class ActivityScenarioBase(TestCase):
 
     def make_company(self, *, activities=(), opening="100000", name="شركة سيناريو"):
         company = create_company_with_setup(name=name)
+        # عبور رأس السنة: فتح فترات السنة السابقة والقادمة (إعداد اختبارات فقط).
+        from core.test_support import open_rollover_periods
+
+        open_rollover_periods(company)
         seed_default_chart(company)
         # ربط حسابات استحقاق إيراد النقل والتكلفة (إعدادات المحاسبة) —
         # سيناريو النقل يسلم بوالص، والتسليم يرفض بلا ربط. إعداد فقط.
@@ -282,6 +287,7 @@ class ActivityScenarioBase(TestCase):
         self.assertEqual(
             pre_close_check(ctx.company, fiscal_year, confirmed_no_payroll_months=confirm_no_payroll_months), []
         )
+        drop_older_fiscal_years(ctx.company, fiscal_year)
         closed_year, closing_entry = close_fiscal_year(
             ctx.company, fiscal_year, user=ctx.admin, confirm_no_payroll_months=confirm_no_payroll_months
         )
@@ -1376,6 +1382,9 @@ class ServicesScenarioTests(ActivityScenarioBase):
 
 
 class GeneralClosingScenarioTests(ActivityScenarioBase):
+    # «النهاردة» مثبتة في ٢٠٢٧-٠١-٢٠: حركة السنة الجديدة مؤرَّخة ١٠ يناير،
+    # وفي أول يناير تكون مستقبلية فيرفضها الحارس.
+    @override_settings(TEST_TODAY=datetime.date(2027, 1, 20))
     def test_close_reopen_guard_reclose_and_new_year_carry(self):
         ctx = self.make_company(opening="100000")
         post_treasury_transaction(

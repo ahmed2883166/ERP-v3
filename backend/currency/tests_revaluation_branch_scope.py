@@ -19,6 +19,7 @@ from accounting.models import JournalEntry, JournalLine
 from accounting.services import get_account, post_journal, seed_default_chart
 from core.models import Branch, User
 from core.services import create_company_with_setup, get_or_create_currency
+from core.test_support import open_rollover_periods
 from currency.models import ExchangeRate
 from modules.services import activate_activity, activate_core_modules
 from permissions.models import Permission, RolePermission
@@ -30,6 +31,8 @@ REVALUATION_URL = "/api/currency/revaluation/"
 class RevaluationBranchScopeTests(TestCase):
     def setUp(self):
         self.company = create_company_with_setup(name="شركة إعادة التقييم", currency_code="EGP", country="EG")
+        # عبور رأس السنة: قيود ٢٠٢٦ تحتاج فترتها مفتوحة (إعداد اختبارات فقط).
+        open_rollover_periods(self.company)
         seed_default_chart(self.company)
         activate_core_modules(self.company)
         activate_activity(self.company, "retail")

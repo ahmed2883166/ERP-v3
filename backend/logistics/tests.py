@@ -9,7 +9,7 @@ from rest_framework.test import APIClient
 from accounting.models import JournalLine
 from accounting.services import effective_journal_lines, seed_default_chart
 from core.models import User
-from core.services import create_company_with_setup
+from core.services import create_company_with_setup, create_fiscal_year
 from hr.models import Employee
 from modules.services import activate_activity, activate_core_modules
 from partners.models import Customer, Supplier
@@ -24,6 +24,9 @@ class LogisticsBase(TestCase):
     @classmethod
     def setUpTestData(cls):
         cls.company = create_company_with_setup(name="شركة وساطة نقل")
+        # بيانات النقل مؤرَّخة في مايو ٢٠٢٦، والشركة تُنشأ اليوم فتحصل على سنة
+        # اليوم وحدها — تُفتح ٢٠٢٦ صريحًا كما كانت تُفتح قبل عبور السنة.
+        create_fiscal_year(cls.company, 2026)
         seed_default_chart(cls.company)
         # ربط حسابات استحقاق الإيراد والتكلفة (إعدادات المحاسبة) — التسليم
         # يرفض العملية بلا ربط. إعداد فقط، ولا تغيير في أي تأكيد.

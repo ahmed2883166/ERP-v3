@@ -5,14 +5,16 @@
 فلا يصل الفرق صفرًا أبدًا. الافتتاح رصيد بداية لا بند مطابقة.
 """
 
+import calendar
 import datetime
 from decimal import Decimal
 
-from django.test import TestCase
+from django.test import TestCase, override_settings
 
 from accounting.services import get_account, get_or_create_account, post_journal, seed_default_chart
 from core.models import User
 from core.services import create_company_with_setup
+from core.test_support import open_rollover_periods
 from core.testing import unique_company_name
 from reconciliation.services import (
     add_statement_line,
@@ -27,9 +29,19 @@ from treasury.services import post_treasury_transaction
 YEAR, MONTH = 2026, 3
 
 
+# «النهاردة» مثبتة على آخر يوم في الشهر الحالي: إيصالات التست مؤرَّخة بأيام
+# ٥/٢٨ من الشهر الجاري، وفي أول الشهر تكون مستقبلية فيرفضها حارس «لا مستند
+# بتاريخ لم يأت بعد». التثبيت لا يغيّر أي رقم متوقع.
+_TODAY = datetime.date.today()
+_MONTH_END = datetime.date(_TODAY.year, _TODAY.month, calendar.monthrange(_TODAY.year, _TODAY.month)[1])
+
+
+@override_settings(TEST_TODAY=_MONTH_END)
 class OpeningEntryInFirstReconciliationTests(TestCase):
     def setUp(self):
         self.company = create_company_with_setup(name=unique_company_name(), currency_code="EGP", country="EG")
+        # عبور رأس السنة: قيد الافتتاح مؤرَّخ في الشهر الجاري/السنة السابقة.
+        open_rollover_periods(self.company)
         seed_default_chart(self.company)
         self.branch = self.company.branches.filter(is_main=True).first()
         self.user = User.objects.create_user(

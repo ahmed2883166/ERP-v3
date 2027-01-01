@@ -14,7 +14,7 @@
 import datetime
 from decimal import Decimal
 
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from rest_framework.test import APIClient
 
 from accounting.models import JournalEntry, JournalLine
@@ -71,7 +71,9 @@ class LedgerBase(TestCase):
         self.approver = make_approver(self.company, self.branch)
         self.client = APIClient()
         self.client.force_authenticate(user=self.user)
-        self.today = datetime.date.today()
+        # يوم ٢٠ من الشهر الحالي: الحركات تُؤرَّخ بـ«أول الشهر + ١..٣ أيام»،
+        # وفي أول الشهر تقع في المستقبل فلا تظهر في دفتر الأستاذ.
+        self.today = datetime.date.today().replace(day=20)
         # حدود السنة: القيود في هذا الملف تُؤرَّخ بعد اليوم بعشرة أيام، وقد
         # تقع في السنة المالية التالية. تُنشأ سنتها أيضًا وإلا رفض الحارس
         # الترحيل بـ«لا توجد فترة محاسبية مفتوحة تغطي هذا التاريخ».
@@ -288,6 +290,12 @@ class GeneralLedgerTests(LedgerBase):
         self.assertEqual(resp.status_code, 404)
 
 
+# «النهاردة» مثبتة على يوم ٢٠ من الشهر الحالي: مدفوعات/كشوف التست مؤرَّخة
+# بأول الشهر + أيام، وفي أول الشهر تقع في المستقبل فيرفضها الحارس.
+_DAY20 = datetime.date.today().replace(day=20)
+
+
+@override_settings(TEST_TODAY=_DAY20)
 class PartnerStatementTests(LedgerBase):
     def setUp(self):
         super().setUp()

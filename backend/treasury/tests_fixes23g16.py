@@ -3,7 +3,8 @@
 import datetime
 from decimal import Decimal
 
-from django.test import TestCase
+from core.clock import today as clock_today
+from django.test import TestCase, override_settings
 from django.utils import timezone
 
 from accounting.models import JournalEntry
@@ -17,6 +18,13 @@ from .services import post_treasury_transaction
 from core.dates_ar import fmt_date_ar
 
 
+# الساعة مثبتة في مارس: التست يقفل فترة ١٠ يناير ويعكس «اليوم». يوم أول
+# يناير يقع «اليوم» داخل الفترة المقفلة نفسها فيُرفض العكس، والفشل سببه
+# يوم التشغيل لا سلوك التاريخ الفعلي.
+LATE_CLOCK = datetime.date(datetime.date.today().year, 3, 31)
+
+
+@override_settings(TEST_TODAY=LATE_CLOCK)
 class CollectionReversalDateTests(TestCase):
     def test_reversal_uses_actual_date_when_original_period_closed(self):
         company, branch, user = make_company()
@@ -27,7 +35,7 @@ class CollectionReversalDateTests(TestCase):
             kind=TreasuryAccount.Kind.CASH,
             account=get_account(company, "1000"),
         )
-        today = timezone.localdate()
+        today = clock_today()
         receipt = post_treasury_transaction(
             company=company,
             treasury_account=cash,

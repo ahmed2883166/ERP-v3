@@ -26,12 +26,20 @@ class FirstOpenEntryDateTests(TestCase):
         self.month_end = (self.month_start + datetime.timedelta(days=31)).replace(day=1) - datetime.timedelta(days=1)
 
     def _year_and_period(self, start, end):
-        year = FiscalYear.objects.create(
-            company=self.company,
-            name=f"سنة {start.year}",
-            start_date=start,
-            end_date=end,
+        # سنة مالية تغطي المدى: تُعاد السنة القائمة إن وُجدت (إعداد الشركة
+        # ينشئ سنة «النهاردة»)، وإنشاء سنة متداخلة يخالف قيد عدم التداخل.
+        year = (
+            FiscalYear.objects.filter(company=self.company, start_date__lte=start, end_date__gte=end)
+            .order_by("start_date")
+            .first()
         )
+        if year is None:
+            year = FiscalYear.objects.create(
+                company=self.company,
+                name=f"سنة {start.year}",
+                start_date=start,
+                end_date=end,
+            )
         return Period.objects.create(
             fiscal_year=year,
             name=f"فترة {start.month}",
@@ -57,7 +65,9 @@ class FirstOpenEntryDateTests(TestCase):
         period = self._year_and_period(self.month_start, self.month_end)
         period.is_closed = True
         period.save(update_fields=["is_closed"])
-        future = self.month_end + datetime.timedelta(days=40)
+        # تاريخ خارج أي سنة مالية للشركة (لا فترة تغطيه): `month_end + 40`
+        # يقع داخل السنة الحالية في أول يناير فتصبح له فترة ويُعاد بدل رفضه.
+        future = datetime.date(self.today.year + 2, 1, 1)
         with self.assertRaisesMessage(ValueError, "لا توجد فترة محاسبية مفتوحة"):
             first_open_entry_date(self.company, future)
 
@@ -65,5 +75,9 @@ class FirstOpenEntryDateTests(TestCase):
         period = self._year_and_period(self.month_start, self.month_end)
         period.is_closed = True
         period.save(update_fields=["is_closed"])
+        # شرط التست صريح: الشركة بلا أي فترة مفتوحة على الإطلاق (كانت
+        # الفترات المفتوحة تأتي ضمنيًا من إعداد الشركة، وقد تتغيّر).
+        Period.objects.filter(fiscal_year__company=self.company).update(is_closed=True)
+        self.assertFalse(Period.objects.filter(fiscal_year__company=self.company, is_closed=False).exists())
         with self.assertRaisesMessage(ValueError, "لا توجد فترة محاسبية مفتوحة"):
             first_open_entry_date(self.company, self.today)

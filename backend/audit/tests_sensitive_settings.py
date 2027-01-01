@@ -101,24 +101,26 @@ class SensitiveSettingsAuditTests(TestCase):
     def test_fiscal_year_create_update_delete_are_audited(self):
         resp = self.client.post(
             "/api/core/fiscal-years/",
-            {"name": "2027", "start_date": "2027-01-01", "end_date": "2027-12-31"},
+            # سنة أبعد من سنة اليوم: مساعد الاختبار يفتح سنة اليوم والسنة
+            # السابقة، فاسم «2027» صار موجودًا بالفعل.
+            {"name": "2031", "start_date": "2031-01-01", "end_date": "2031-12-31"},
             format="json",
         )
         self.assertEqual(resp.status_code, 201, resp.data)
         fiscal_year_id = resp.data["id"]
         entry = self._last("fiscal_year", "create")
         self.assertIsNotNone(entry, "إنشاء سنة مالية لم يُسجَّل في سجل التدقيق")
-        self.assertEqual(entry.details["snapshot"]["name"], "2027")
-        self.assertEqual(entry.details["snapshot"]["start_date"], "2027-01-01")
+        self.assertEqual(entry.details["snapshot"]["name"], "2031")
+        self.assertEqual(entry.details["snapshot"]["start_date"], "2031-01-01")
 
         resp = self.client.patch(
             f"/api/core/fiscal-years/{fiscal_year_id}/",
-            {"name": "2027م"},
+            {"name": "2031م"},
             format="json",
         )
         self.assertEqual(resp.status_code, 200, resp.data)
         entry = self._last("fiscal_year", "update")
-        self.assertEqual(entry.details["changes"], [{"field": "name", "key": "name", "old": "2027", "new": "2027م"}])
+        self.assertEqual(entry.details["changes"], [{"field": "name", "key": "name", "old": "2031", "new": "2031م"}])
 
         resp = self.client.delete(f"/api/core/fiscal-years/{fiscal_year_id}/")
         self.assertEqual(resp.status_code, 204, resp.content)

@@ -11,7 +11,7 @@
 import datetime
 from decimal import Decimal
 
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from rest_framework import serializers
 from rest_framework.test import APIClient
 
@@ -55,6 +55,9 @@ def _setup(name="شركة", username="admin"):
     return company, main, second, user
 
 
+# الساعة مثبتة على آخر السنة: التستات بتسجّل استحقاقات في يناير/فبراير من
+# السنة الحالية، ويوم أول يناير تصبح تواريخ مستقبلية فيرفضها الـAPI.
+@override_settings(TEST_TODAY=datetime.date(YEAR, 12, 31))
 class AccrualBranchTests(TestCase):
     def setUp(self):
         self.company, self.main, self.second, self.user = _setup()

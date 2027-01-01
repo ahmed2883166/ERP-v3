@@ -5,7 +5,7 @@ import datetime
 from decimal import Decimal
 from unittest import mock
 
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from rest_framework.test import APIClient
 
 from accounting.models import JournalEntry
@@ -18,6 +18,12 @@ from tax.views import VatReturnViewSet
 from treasury.models import TreasuryAccount, TreasuryTransaction
 
 
+# الساعة مثبتة على آخر مارس من السنة الحالية: التست بيسدّد إقرار يناير في
+# ٢٠ فبراير، ويوم أول يناير يُرفض تاريخ الحركة كتاريخ مستقبلي.
+LATE_CLOCK = datetime.date(datetime.date.today().year, 3, 31)
+
+
+@override_settings(TEST_TODAY=LATE_CLOCK)
 class VatSettlementDateTests(TestCase):
     @classmethod
     def setUpTestData(cls):

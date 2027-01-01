@@ -120,11 +120,20 @@ class FullYearCycleTests(TestCase):
         # الأرصدة الافتتاحية من شاشاتها: عميل 12,000 (مدين 1100)،
         # مورّد 6,000 (دائن 2000)، وخزينة 40,000 (مدين 1000) — والفرق
         # كله في 3100: 12,000 − 6,000 + 40,000 = 46,000 دائن.
+        # تاريخ صريح ٢٠٢٦-٠١-٠١: بلا تمريره يقع القيد على بداية السنة
+        # المالية اللي فيها «النهاردة» (٢٠٢٧)، فيختل رصيد 3100 الافتتاحي
+        # وتصبح التستات مرتبطة بساعة التشغيل.
         self.customer = create_customer_with_opening(
-            company=self.company, name="عميل السنة", opening_balance=Decimal("12000")
+            company=self.company,
+            name="عميل السنة",
+            opening_balance=Decimal("12000"),
+            opening_date=datetime.date(2026, 1, 1),
         )
         self.supplier = create_supplier_with_opening(
-            company=self.company, name="مورّد السنة", opening_balance=Decimal("6000")
+            company=self.company,
+            name="مورّد السنة",
+            opening_balance=Decimal("6000"),
+            opening_date=datetime.date(2026, 1, 1),
         )
         self.cash = TreasuryAccount.objects.create(
             company=self.company,

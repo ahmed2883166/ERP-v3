@@ -8,11 +8,12 @@
 import datetime
 from decimal import Decimal
 
-from django.test import TestCase
+from django.test import TestCase, override_settings
 
 from accounting.services import get_account, seed_default_chart
 from core.models import User
 from core.services import create_company_with_setup
+from core.test_support import open_rollover_periods
 from core.testing import unique_company_name
 from treasury.models import TreasuryAccount
 from treasury.services import (
@@ -30,6 +31,8 @@ DAY_REVERSE = datetime.date(2026, 3, 20)
 class AvailableBalanceAsOfTransferTests(TestCase):
     def setUp(self):
         self.company = create_company_with_setup(name=unique_company_name(), currency_code="EGP", country="EG")
+        # عبور رأس السنة: بيانات ٢٠٢٦ تحتاج فترتها مفتوحة (إعداد اختبارات فقط).
+        open_rollover_periods(self.company)
         seed_default_chart(self.company)
         self.branch = self.company.branches.filter(is_main=True).first()
         self.user = User.objects.create_user(
@@ -59,6 +62,9 @@ class AvailableBalanceAsOfTransferTests(TestCase):
             created_by=self.user,
         )
 
+    # «النهاردة» مثبتة ٢٠٢٦-١٢-١٧: تاريخ العكس هو يوم التشغيل، وبلا تثبيت
+    # يقع في ٢٠٢٧ فلا يرجع الرصيد في ٣١ ديسمبر ٢٠٢٦.
+    @override_settings(TEST_TODAY=datetime.date(2026, 12, 17))
     def test_reversed_transfer_still_counts_for_earlier_dates(self):
         transfer = post_treasury_transfer(
             company=self.company,

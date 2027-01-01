@@ -10,12 +10,15 @@ from django.test import TestCase
 from accounting.services import seed_default_chart
 from core.serializers import CompanySerializer
 from core.services import create_company_with_setup
+from core.test_support import open_rollover_periods
 from modules.services import activate_activity, activate_core_modules
 
 
 class CustomsTransitDefaultBindingTests(TestCase):
     def setUp(self):
         self.company = create_company_with_setup(name="شركة استيراد جديدة")
+        # عبور رأس السنة: قيود ٢٠٢٦ تحتاج فترتها مفتوحة (إعداد اختبارات فقط).
+        open_rollover_periods(self.company)
         seed_default_chart(self.company)
         activate_core_modules(self.company)
 

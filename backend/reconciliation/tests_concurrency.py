@@ -12,7 +12,7 @@ from decimal import Decimal
 
 from django.db import connection
 from django.db.models import Sum
-from django.test import TransactionTestCase
+from django.test import TransactionTestCase, override_settings
 
 from accounting.services import get_account
 from modules.tests import make_company
@@ -23,6 +23,14 @@ from .models import BankReconciliation, StatementLine, StatementMatchAllocation
 from .services import add_statement_line, confirm_match_allocations, create_reconciliation
 
 
+# «النهاردة» مثبتة على آخر يوم في الشهر الحالي: إيصالات التست مؤرَّخة بأيام
+# ٥/٢٨ من الشهر الجاري، وفي أول الشهر تكون مستقبلية فيرفضها حارس «لا مستند
+# بتاريخ لم يأت بعد». التثبيت لا يغيّر أي رقم متوقع.
+_TODAY = datetime.date.today()
+_MONTH_END = datetime.date(_TODAY.year, _TODAY.month, calendar.monthrange(_TODAY.year, _TODAY.month)[1])
+
+
+@override_settings(TEST_TODAY=_MONTH_END)
 class MatchAllocationConcurrencyTests(TransactionTestCase):
     serialized_rollback = True
 

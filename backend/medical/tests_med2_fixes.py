@@ -4,9 +4,11 @@ import datetime
 from decimal import Decimal
 
 from django.db.models import Sum
+from django.test import override_settings
 from django.utils import timezone
 
 from accounting.models import JournalEntry, JournalLine
+from core.clock import today as clock_today
 from core.models import Period
 from core.services import create_fiscal_year
 
@@ -205,9 +207,12 @@ class PrescriptionInvoiceGuardTests(MedicalBase):
         self.assertEqual(resp.status_code, 400, resp.content)
 
 
+# «النهاردة» مثبتة في ٢٠٢٧-٠٣-١٥: يناير بقى ماضيًا، وتاريخ العكس يقع في
+# يوم التشغيل لا في تاريخ مستقبلي يرفضه الحارس. (clock_today يحترم TEST_TODAY)
+@override_settings(TEST_TODAY=datetime.date(2027, 3, 15))
 class ReverseAfterPeriodCloseTests(MedicalBase):
     def test_reverse_visit_invoice_actual_date_balances(self):
-        today = timezone.localdate()
+        today = clock_today()
         original = datetime.date(today.year, 1, 10)
         visit = self._make_visit()
         invoice = self._make_invoice(visit["id"], fee="1000")
@@ -232,7 +237,7 @@ class ReverseAfterPeriodCloseTests(MedicalBase):
             self.assertEqual(gl_balance(self.company, code, today), Decimal("0"), code)
 
     def test_partial_rejection_resubmit_actual_date_shares_and_history(self):
-        today = timezone.localdate()
+        today = clock_today()
         original = datetime.date(today.year, 1, 10)
         visit = self._make_visit()
         invoice = self._make_invoice(visit["id"], fee="1000")

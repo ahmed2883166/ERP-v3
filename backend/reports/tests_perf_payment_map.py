@@ -4,6 +4,7 @@ from decimal import Decimal
 
 from django.test import TestCase
 
+from core.test_support import open_rollover_periods
 from core.services import create_company_with_setup
 from partners.models import Customer
 from reports.services import ar_aging
@@ -34,6 +35,8 @@ class PaymentMapPrefetchEquivalenceTests(TestCase):
         from accounting.services import get_account, post_journal, seed_default_chart
 
         self.company = create_company_with_setup(name="شركة خريطة السداد", currency_code="EGP", country="EG")
+        # عبور رأس السنة: قيود ٢٠٢٦ تحتاج فترتها مفتوحة (إعداد اختبارات فقط).
+        open_rollover_periods(self.company)
         seed_default_chart(self.company)
         self.branch = self.company.branches.filter(is_main=True).first()
         Warehouse.objects.create(company=self.company, branch=self.branch, code="MAIN", name="رئيسي", is_default=True)
@@ -217,6 +220,8 @@ class AgingQueryCountTests(TestCase):
         from retail.services import compute_invoice_totals
 
         company = create_company_with_setup(name="شركة أعمار كثيرة", currency_code="EGP", country="EG")
+        # عبور رأس السنة: قيود ٢٠٢٦ تحتاج فترتها مفتوحة (إعداد اختبارات فقط).
+        open_rollover_periods(company)
         branch = company.branches.filter(is_main=True).first()
         product = Product.objects.create(
             company=company, name="صنف", sku="AG-1", purchase_price=Decimal("10"), sale_price=Decimal("100")

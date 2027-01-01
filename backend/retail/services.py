@@ -29,6 +29,7 @@ from accounting.services import (
     get_account,
     get_or_create_account,
     journal_reversal_flips,
+    linked_account,
     post_journal,
     price_variance_account,
     resolve_tree_account,
@@ -36,6 +37,8 @@ from accounting.services import (
     reversal_document_date,
     treasury_entry,
     treasury_journal_is_effective,
+    unrealized_fx_gain_account,
+    unrealized_fx_loss_account,
     vat_account,
 )
 from audit.services import log_action, log_model_change
@@ -1785,6 +1788,45 @@ def _cheque_settlement_maps(company, *, as_of_date=None, branch=None, posted_for
     return stored, pool, pending
 
 
+def _advance_allocations_effective_by_invoice(company, *, as_of_date=None, branch=None, invoice_ids=None):
+    """مبلغ كل تخصيص مقدم فعّال حتى تاريخ القطع — واعي بتاريخ العكس وإعادة التفعيل.
+
+    القاعدة (قرار أحمد ١ يناير): التخصيص يُخصم قبل تاريخ عكس قيده، ولا يُخصم
+    من تاريخ العكس ورايحًا، ويعود يُخصم من تاريخ إعادة تفعيل العكس (عكس
+    العكس). الفحص القديم (`effective_linked_journal_q`) كان يمسح التخصيص من
+    كل التواريخ بمجرد وجود عكس، فتقرير تاريخي يسبق العكس يخالف الأستاذ.
+
+    بلا `as_of_date` (الحالة الراهنة) تُطبَّق كل القلبات: المعكوس الآن لا يُخصم.
+    """
+    from accounting.services import entry_active_as_of, journal_reversal_flips
+
+    qs = CustomerAdvanceAllocation.objects.filter(invoice__company=company)
+    if invoice_ids is not None:
+        qs = qs.filter(invoice_id__in=invoice_ids)
+    if branch is not None:
+        qs = qs.filter(invoice__branch=branch)
+    rows = list(
+        qs.values(
+            "invoice_id", "allocation_date", "amount", "settled_base", "journal_entry_id", "journal_entry__status"
+        )
+    )
+    flips = journal_reversal_flips([row["journal_entry_id"] for row in rows])
+    totals = {}
+    for row in rows:
+        if as_of_date is not None and row["allocation_date"] > as_of_date:
+            continue
+        if not entry_active_as_of(
+            row["journal_entry_id"],
+            flips,
+            as_of_date if as_of_date is not None else clock_today(),
+            row["journal_entry__status"],
+        ):
+            continue
+        amount = row["settled_base"] if row["settled_base"] is not None else row["amount"]
+        totals[row["invoice_id"]] = totals.get(row["invoice_id"], Decimal("0")) + amount
+    return totals
+
+
 def _payment_map_prefetch(company, customer_ids, as_of_date=None, branch=None, customers=None):
     """بيانات خريطة السداد لكل العملاء — استعلامات مجمّعة بدل ٥ لكل عميل.
 
@@ -1874,16 +1916,9 @@ def _payment_map_prefetch(company, customer_ids, as_of_date=None, branch=None, c
             stored[invoice_id] += amount
         refund_leftover[customer_id] += leftover
     # تخصيصات الدفعات المقدمة (مدين 2140 / دائن 1100) تخفض متبقي فاتورتها.
-    advance_qs = CustomerAdvanceAllocation.objects.filter(invoice__company=company).filter(
-        effective_linked_journal_q("journal_entry")
-    )
-    if as_of_date is not None:
-        advance_qs = advance_qs.filter(allocation_date__lte=as_of_date)
-    if branch is not None:
-        advance_qs = advance_qs.filter(invoice__branch=branch)
-    for invoice_id, amount in advance_qs.annotate(net=Coalesce(F("settled_base"), F("amount"))).values_list(
-        "invoice_id", "net"
-    ):
+    for invoice_id, amount in _advance_allocations_effective_by_invoice(
+        company, as_of_date=as_of_date, branch=branch
+    ).items():
         stored[invoice_id] += amount
 
     # خصومات مطالبات الشركة المرحّلة على فواتير (مدين ٢١٢٠ / دائن ١١٠٠):
@@ -2115,16 +2150,9 @@ def sales_invoice_payment_map(company, invoices, as_of_date=None, branch=None, p
             # تخصيصات الدفعات المقدمة على هذه الفواتير: سداد حقيقي (مدين
             # 2140 / دائن 1100) يُحسب مدفوعًا مثل تخصيص الإيصال، وإلا
             # ظهرت فاتورة مسدَّدة بالمقدم «غير مسددة».
-            advance_qs = CustomerAdvanceAllocation.objects.filter(invoice_id__in=posted_ids).filter(
-                effective_linked_journal_q("journal_entry")
-            )
-            if as_of_date is not None:
-                advance_qs = advance_qs.filter(allocation_date__lte=as_of_date)
-            if branch is not None:
-                advance_qs = advance_qs.filter(invoice__branch=branch)
-            for invoice_id, amount in advance_qs.annotate(net=Coalesce(F("settled_base"), F("amount"))).values_list(
-                "invoice_id", "net"
-            ):
+            for invoice_id, amount in _advance_allocations_effective_by_invoice(
+                company, as_of_date=as_of_date, branch=branch, invoice_ids=posted_ids
+            ).items():
                 stored[invoice_id] = stored.get(invoice_id, Decimal("0")) + amount
             # خصومات مطالبات الشركة المرحّلة على فواتير (مدين ٢١٢٠ / دائن
             # ١١٠٠): سداد غير نقدي، من مستند التسوية القائم بلا نقد.
@@ -2957,15 +2985,21 @@ def _assert_unreserved_stock_available(*, invoice, line, quantity, exclude_order
 
 
 @transaction.atomic
+@transaction.atomic
 def reserve_sales_order(order, *, actor=None):
     """يحجز كميات بنود أمر بيع مؤكد (مرة واحدة لكل بند).
 
     الحجز لا يمسّ الرصيد الدفتري: يزيد «المحجوز» الذي يُخصم من المتاح في
     `product_availability` وفي فحص كفاية المخزون عند البيع، فلا يبيع
     مستخدم آخر كمية موعودة لعميل.
+
+    الأمر يُقفل هنا ويُعاد فحص حالته: تأكيدان متزامنان كانا يقرآن الحجوزات
+    القائمة معًا ثم يُنشئان — فتتضاعف الكمية المحجوزة ويقل المتاح بلا بيع.
+    القفل يجعل الثاني ينتظر الأول ثم يرى حجوزاته فيتخطاها.
     """
     from retail.models import SalesOrderReservation
 
+    order = SalesOrder.objects.select_for_update().get(pk=order.pk)
     if order.status != SalesOrder.Status.CONFIRMED:
         return []
     # المخزن الافتراضي للفرع هو ما يُحجز منه: بلا مخزن على الحجز لا تعرفه
@@ -6041,9 +6075,9 @@ def post_sales_return(
             if refund_account is not None:
                 journal_lines.append({"account": refund_account, "debit": -ar_decrease})
     if fx_reval_share != 0:
-        from accounting.services import get_or_create_account
-
-        share_account = get_or_create_account(company, "4720" if fx_reval_share > 0 else "5720")
+        share_account = (
+            unrealized_fx_gain_account(company) if fx_reval_share > 0 else unrealized_fx_loss_account(company)
+        )
         journal_lines.append(
             {
                 "account": share_account,
@@ -7273,7 +7307,6 @@ def create_customer_receipt(
     للعميل (دفعة مقدمة) ولا يُوزَّع FIFO تلقائيًا. وحارس «المبلغ أكبر من
     المستحق» لا يُطبَّق هنا؛ قبض عميل بلا فاتورة مفتوحة يمرّ.
     """
-    from accounting.services import get_or_create_account
     from treasury.services import post_treasury_transaction
 
     if amount in (None, "") and amount_fc in (None, ""):
@@ -7440,11 +7473,15 @@ def create_customer_receipt(
         ]
         if gains > 0:
             counterpart_lines.append(
-                {"account": get_or_create_account(company, "4710"), "debit": Decimal("0"), "credit": gains}
+                {"account": linked_account(company, "realized_fx_gain_account"), "debit": Decimal("0"), "credit": gains}
             )
         if losses > 0:
             counterpart_lines.append(
-                {"account": get_or_create_account(company, "5710"), "debit": losses, "credit": Decimal("0")}
+                {
+                    "account": linked_account(company, "realized_fx_loss_account"),
+                    "debit": losses,
+                    "credit": Decimal("0"),
+                }
             )
     # سند القبض مستند إصدار: تاريخه لا يسبق آخر سند مُرقَّم.
     # الجزء غير المحقق الذي خرج مع هذا التحصيل يُنقل إلى المحقق (ذمة مدينة:
@@ -11947,7 +11984,7 @@ def _post_customer_advance_allocation(
             realized_lines = (
                 [
                     {
-                        "account": get_or_create_account(advance.company, "5710"),
+                        "account": linked_account(advance.company, "realized_fx_loss_account"),
                         "debit": -realized,
                         "credit": Decimal("0"),
                     },
@@ -11957,7 +11994,7 @@ def _post_customer_advance_allocation(
                 else [
                     {"account": customer_control_account(advance.company), "debit": realized, "credit": Decimal("0")},
                     {
-                        "account": get_or_create_account(advance.company, "4710"),
+                        "account": linked_account(advance.company, "realized_fx_gain_account"),
                         "debit": Decimal("0"),
                         "credit": realized,
                     },
@@ -12710,6 +12747,16 @@ def reverse_stock_adjustment(adjustment, *, user=None, reason="", allow_count_se
         if diff > 0:
             needed, layers = gain_layers[line.pk]
             remaining = needed
+            # طبقات البند تُقرأ مقفولةً **لحظة الاستخدام** لا من قائمة
+            # التحقق: بندان لنفس الصنف والمخزن يتقاسمان الطبقات نفسها،
+            # فقائمة التحقق للبند الثاني قُرئت قبل خصم الأول، والكتابة
+            # منها كانت تكتب كمية قديمة فوق نتيجة البند السابق — فيبقى في
+            # الطبقات جزء من الزيادة بينما الرصيد نزل بالزيادة كلها.
+            locked_layers = {
+                row.pk: row
+                for row in StockCostLayer.objects.select_for_update().filter(pk__in=[layer.pk for layer in layers])
+            }
+            layers = [locked_layers[layer.pk] for layer in layers if layer.pk in locked_layers]
             for layer in layers:
                 if remaining <= 0:
                     break

@@ -224,16 +224,16 @@ def pay_commitment(
     fx_diff = amount_base - carrying
     counterpart_lines = [{"account": locked.payable_account, "debit": carrying, "credit": ZERO}]
     if fx_diff > 0:
-        from accounting.services import get_or_create_account
+        from accounting.services import linked_account
 
         counterpart_lines.append(
-            {"account": get_or_create_account(locked.company, "5710"), "debit": fx_diff, "credit": ZERO}
+            {"account": linked_account(locked.company, "realized_fx_loss_account"), "debit": fx_diff, "credit": ZERO}
         )
     elif fx_diff < 0:
-        from accounting.services import get_or_create_account
+        from accounting.services import linked_account
 
         counterpart_lines.append(
-            {"account": get_or_create_account(locked.company, "4710"), "debit": ZERO, "credit": -fx_diff}
+            {"account": linked_account(locked.company, "realized_fx_gain_account"), "debit": ZERO, "credit": -fx_diff}
         )
     payment_date = payment_date or clock_today()
     txn = post_treasury_transaction(

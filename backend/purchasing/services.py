@@ -9,14 +9,16 @@ from django.db import transaction
 from django.db.models import Q
 
 from accounting.services import (
+    unrealized_fx_gain_account,
+    unrealized_fx_loss_account,
     EFFECTIVE_STATUSES,
     effective_linked_journal_q,
     entry_active_as_of,
-    get_account,
     get_or_create_account,
     input_vat_account,
     inventory_account,
     journal_reversal_flips,
+    linked_account,
     post_journal,
     price_variance_account,
     resolve_tree_account,
@@ -2662,16 +2664,32 @@ def post_purchase_return(pr: PurchaseReturn, user=None) -> PurchaseReturn:
             # وخسارة غير محققة (5720 مدين) تُردّ دائنة.
             entry_lines.append(
                 {
-                    "account": get_or_create_account(pr.company, "4720" if fx_reval_share < 0 else "5720"),
+                    "account": (
+                        unrealized_fx_gain_account(pr.company)
+                        if fx_reval_share < 0
+                        else unrealized_fx_loss_account(pr.company)
+                    ),
                     "debit": -fx_reval_share if fx_reval_share < 0 else Decimal("0"),
                     "credit": fx_reval_share if fx_reval_share > 0 else Decimal("0"),
                 }
             )
         fx_diff = (fx_diff - fx_reval_share).quantize(CENT)
         if fx_diff > 0:
-            entry_lines.append({"account": get_account(pr.company, "4710"), "debit": Decimal("0"), "credit": fx_diff})
+            entry_lines.append(
+                {
+                    "account": linked_account(pr.company, "realized_fx_gain_account"),
+                    "debit": Decimal("0"),
+                    "credit": fx_diff,
+                }
+            )
         elif fx_diff < 0:
-            entry_lines.append({"account": get_account(pr.company, "5710"), "debit": -fx_diff, "credit": Decimal("0")})
+            entry_lines.append(
+                {
+                    "account": linked_account(pr.company, "realized_fx_loss_account"),
+                    "debit": -fx_diff,
+                    "credit": Decimal("0"),
+                }
+            )
     std_diff = std_diff.quantize(CENT, rounding=ROUND_HALF_UP)
     if std_diff > 0:
         entry_lines.append({"account": price_variance_account(pr.company), "debit": Decimal("0"), "credit": std_diff})
@@ -4673,11 +4691,19 @@ def post_supplier_payment(
         ]
         if losses > 0:
             counterpart_lines.append(
-                {"account": get_or_create_account(payment.company, "5710"), "debit": losses, "credit": Decimal("0")}
+                {
+                    "account": linked_account(payment.company, "realized_fx_loss_account"),
+                    "debit": losses,
+                    "credit": Decimal("0"),
+                }
             )
         if gains > 0:
             counterpart_lines.append(
-                {"account": get_or_create_account(payment.company, "4710"), "debit": Decimal("0"), "credit": gains}
+                {
+                    "account": linked_account(payment.company, "realized_fx_gain_account"),
+                    "debit": Decimal("0"),
+                    "credit": gains,
+                }
             )
     txn = post_treasury_transaction(
         company=payment.company,
@@ -5690,7 +5716,7 @@ def consume_supplier_advances(invoice, user=None):
                 if realized > 0:
                     realized_lines = [
                         {
-                            "account": get_or_create_account(invoice.company, "5710"),
+                            "account": linked_account(invoice.company, "realized_fx_loss_account"),
                             "debit": realized,
                             "credit": Decimal("0"),
                         },
@@ -5708,7 +5734,7 @@ def consume_supplier_advances(invoice, user=None):
                             "credit": Decimal("0"),
                         },
                         {
-                            "account": get_or_create_account(invoice.company, "4710"),
+                            "account": linked_account(invoice.company, "realized_fx_gain_account"),
                             "debit": Decimal("0"),
                             "credit": -realized,
                         },
@@ -5978,6 +6004,10 @@ def post_supplier_exchange(exchange: SupplierExchange, *, created_by=None) -> Su
         invoice_date=exchange.exchange_date,
         payment_method=PurchaseInvoice.PaymentMethod.CREDIT,
         notes=f"بديل تبديل مورّد {exchange.number}",
+        # البديل يقوم مقام الأصل بنفس شروطه: فاتورة أصلية خاضعة لخصم
+        # المنبع بديلها خاضع بالنسبة نفسها. البدء بصفر كان يعطي التزامًا
+        # أكبر من الحقيقي على حساب المورّد بفرق الخصم.
+        wht_rate=invoice.wht_rate or Decimal("0"),
         created_by=created_by,
     )
     for line in replacement:
@@ -6001,7 +6031,26 @@ def post_supplier_exchange(exchange: SupplierExchange, *, created_by=None) -> Su
     )
     exchange.replacement_tax_total = replacement_invoice.tax_total
     exchange.replacement_total = replacement_invoice.total
-    exchange.difference = (replacement_invoice.total - purchase_return.total).quantize(CENT, rounding=ROUND_HALF_UP)
+    # الفرق = التغيّر الفعلي في حساب المورّد لا فرق الإجماليين: المرتجع
+    # يخفّض 2000 بصافيه بعد خصم المنبع، وفاتورة البديل تزيده بصافيها.
+    # فرق الإجماليين كان يضيف خصم المنبع مرة في الطرفين فيخرج الرقم المحفوظ
+    # عن حركة الحساب (مرتجع ١٠٠٠ بخصم ٣٠ وبديل ٨٠٠ بخصم ٢٤: الفرق الحقيقي
+    # −١٩٤ لا −٢٠٠).
+    from accounting.services import supplier_control_account
+
+    control = supplier_control_account(company)
+
+    def _supplier_effect(entry):
+        if entry is None:
+            return Decimal("0")
+        return sum(
+            (line.credit - line.debit for line in entry.lines.filter(account=control)),
+            Decimal("0"),
+        )
+
+    exchange.difference = (
+        _supplier_effect(replacement_invoice.journal_entry) + _supplier_effect(purchase_return.journal_entry)
+    ).quantize(CENT, rounding=ROUND_HALF_UP)
     exchange.status = SupplierExchange.Status.POSTED
     exchange.save(
         update_fields=[
@@ -6047,7 +6096,10 @@ def reverse_supplier_exchange(exchange: SupplierExchange, *, created_by=None, re
     if exchange.replacement_invoice_id and exchange.replacement_invoice.status == PurchaseInvoice.Status.POSTED:
         reverse_purchase_invoice(exchange.replacement_invoice, user=created_by, entry_date=entry_date)
     if exchange.purchase_return_id and exchange.purchase_return.status == PurchaseReturn.Status.POSTED:
-        reverse_purchase_return(exchange.purchase_return, user=created_by)
+        # نفس تاريخ العكس للطرفين: تمرير التاريخ لفاتورة البديل وحده كان
+        # يضع قيد الفاتورة في تاريخ والمرتجع في تاريخ آخر، فيقع طرفا
+        # التبديل في فترتين ويختلف التقرير بينهما.
+        reverse_purchase_return(exchange.purchase_return, user=created_by, entry_date=entry_date)
     exchange.status = SupplierExchange.Status.REVERSED
     exchange.save(update_fields=["status"])
     log_action(

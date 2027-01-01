@@ -3523,10 +3523,16 @@ def project_cost_report(project, *, date_to=None) -> dict:
     retention_rel = sum((retention_released(b) for b in billings), Decimal("0"))
     collectible = sum((billing_collectible(b) for b in billings), Decimal("0"))
     collected = sum((billing_collected(b) for b in billings), Decimal("0"))
+    # صرفية عُكست **بعد** تاريخ التقرير كانت تكلفة قائمة فيه: فلتر الحالة
+    # الحالية كان يخفيها فيقلّ التكلفة ويزيد ربح الفترة بأثر رجعي (نفس
+    # قاعدة بند ١٨٣ المطبقة على المستخلصات والشهادات).
     materials = _cut(
-        MaterialIssue.objects.filter(
-            project=project,
-            status=MaterialIssue.Status.POSTED,
+        _live_at_date(
+            MaterialIssue.objects.filter(project=project),
+            (MaterialIssue.Status.POSTED,),
+            "issue_date",
+            date_to,
+            MaterialIssue.Status.REVERSED,
         ),
         "issue_date",
     ).aggregate(total=Sum("total_cost"))["total"] or Decimal("0")
@@ -3582,9 +3588,12 @@ def project_cost_report(project, *, date_to=None) -> dict:
     # CON-8: إتلاف المواد على المشروع يقيّد 6300، فلازم يظهر في تكلفة
     # المشروع وإلا التقرير يقلّل التكلفة ويخفي تجاوز الميزانية.
     material_losses = _cut(
-        MaterialLoss.objects.filter(
-            project=project,
-            status=MaterialLoss.Status.POSTED,
+        _live_at_date(
+            MaterialLoss.objects.filter(project=project),
+            (MaterialLoss.Status.POSTED,),
+            "loss_date",
+            date_to,
+            MaterialLoss.Status.REVERSED,
         ),
         "loss_date",
     ).aggregate(total=Sum("total_cost"))["total"] or Decimal("0")

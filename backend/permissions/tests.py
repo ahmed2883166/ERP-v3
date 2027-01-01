@@ -84,14 +84,23 @@ class PermissionTests(TestCase):
         self.assertEqual(resp.status_code, 200)
 
     def test_sales_cannot_reverse_invoice(self):
+        # رقم غير موجود: الرد 404 قبل فحص الصلاحية (م١٠ — لا كشف لوجود رقم
+        # لمستند خارج نطاق المستخدم). ونقص الصلاحية نفسه مُثبَت أدناه.
         client = self._client(self.sales)
-        resp = client.post("/api/retail/invoices/1/reverse/", {"reason": "سبب اختباري للعكس"}, format="json")
-        self.assertEqual(resp.status_code, 403)
+        resp = client.post("/api/retail/invoices/999999/reverse/", {"reason": "سبب اختباري للعكس"}, format="json")
+        self.assertEqual(resp.status_code, 404, resp.content)
+        codes = {rp.permission.code for rp in self.roles["sales"].role_permissions.select_related("permission__module")}
+        self.assertNotIn("retail:reverse", codes)
 
     def test_sales_cannot_delete_product(self):
+        # مستند موجود في شركته: الرفض 403 الحقيقي (لا 404)، والصنف يبقى.
+        from retail.models import Product
+
+        product = Product.objects.create(company=self.company, name="صنف اختبار", sku="SKU-DEL", image="")
         client = self._client(self.sales)
-        resp = client.delete("/api/retail/products/1/")
-        self.assertEqual(resp.status_code, 403)
+        resp = client.delete(f"/api/retail/products/{product.pk}/")
+        self.assertEqual(resp.status_code, 403, resp.content)
+        self.assertTrue(Product.objects.filter(pk=product.pk).exists())
 
     def test_accountant_cannot_manage_modules(self):
         client = self._client(self.accountant)

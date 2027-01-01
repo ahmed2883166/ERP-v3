@@ -17,6 +17,7 @@
 module_permission_exempt = True على الـ View نفسه.
 """
 
+from rest_framework.exceptions import NotFound
 from rest_framework.permissions import BasePermission
 
 from .services import user_has_permission_in_request
@@ -108,7 +109,7 @@ class ModulePermission(BasePermission):
         if request.path.endswith(_ALLOWLIST_PATH_SUFFIXES):
             return True
         if not self._license_allows_write(request, view):
-            return False
+            return self._deny(request, view)
 
         # المشرف العام يتجاوز فحص الصلاحية لا فحص تفعيل الوحدة: تعطيل
         # الوحدة للشركة قيد على الشركة نفسها (ترخيص/نطاق عمل)، فلا يفتحه
@@ -120,7 +121,7 @@ class ModulePermission(BasePermission):
         if alternatives is _NOT_IMPLEMENTED:
             return True
         if not alternatives:
-            return bool(user.is_superuser)
+            return True if user.is_superuser else self._deny(request, view)
         company = self._company(request)
         inactive = None
         denied = None
@@ -134,11 +135,46 @@ class ModulePermission(BasePermission):
         # الرسالة تُحدد قبل الرفض: DRF يقرأ `message` من نسخة الصلاحية
         # التي رفضت، فتصبح كل 403 تسمّي صلاحيتها بدل نص عام واحد.
         if denied is not None:
-            self.message = _permission_denied_message(*denied)
-        else:
-            # كل البدائل موديولاتها معطّلة: تعطيل الوحدة ليس نقص صلاحية،
-            # والرسالة تقول السبب الحقيقي.
-            self.message = _module_inactive_message(inactive)
+            return self._deny(request, view, _permission_denied_message(*denied))
+        # كل البدائل موديولاتها معطّلة: تعطيل الوحدة ليس نقص صلاحية،
+        # والرسالة تقول السبب الحقيقي.
+        return self._deny(request, view, _module_inactive_message(inactive))
+
+    def _detail_object_out_of_scope(self, request, view):
+        """هل الكائن المطلوب على مسار تفصيلي خارج نطاق الـViewSet؟ (م١٠)
+
+        الرد على كائن شركة أخرى يجب أن يكون 404 لا 403: 403 يؤكد وجود
+        الرقم فيكشف مستندات الشركات الأخرى. والرفض بالصلاحية يقع قبل
+        قراءة الكائن، فالرد 403 حتى لرقم لا وجود له — لكنه يظل 403 لرقم
+        موجود، فيقرأ المستخدم من فرق الردين أن المستند موجود.
+
+        لذلك يُفحص وجود الكائن بنطاق الـViewSet نفسه (شركة/فرع) قبل رفض
+        الصلاحية، وإن لم يوجد فالجواب «غير موجود» — نفس رد القراءة.
+        الفحص على مسار الرفض وحده: الطلب المسموح يمرّ إلى get_object كما
+        هو، فلا استعلام إضافي في المسار الطبيعي.
+        """
+        kwargs = getattr(view, "kwargs", None) or {}
+        lookup_url_kwarg = getattr(view, "lookup_url_kwarg", None) or getattr(view, "lookup_field", "pk")
+        raw = kwargs.get(lookup_url_kwarg)
+        if raw in (None, ""):
+            return False
+        field = getattr(view, "lookup_field", "pk") or "pk"
+        get_queryset = getattr(view, "get_queryset", None)
+        if not callable(get_queryset):
+            return False
+        try:
+            return not get_queryset().filter(**{field: raw}).exists()
+        except Exception:
+            # تعذّر الفحص (مسار بلا queryset، معرّف غير صالح…): يبقى الرفض
+            # كما كان، فلا يتحوّل خطأ داخلي إلى 404 مضلّل.
+            return False
+
+    def _deny(self, request, view, message=None):
+        """رفض الطلب — بكائن خارج النطاق ردّه «غير موجود» (م١٠)."""
+        if self._detail_object_out_of_scope(request, view):
+            raise NotFound("غير موجود.")
+        if message is not None:
+            self.message = message
         return False
 
     def _license_allows_write(self, request, view):

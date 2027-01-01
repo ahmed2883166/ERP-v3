@@ -32,6 +32,13 @@ class CountryChangeGuardTests(TestCase):
     @classmethod
     def setUpTestData(cls):
         cls.company, cls.branch, cls.admin = make_company()
+        # «شركة بلا بيانات» كما يصفها التست: مساعد الاختبار يفتح سنة سابقة
+        # لعبور رأس السنة، ووجودها يُعدّ «سنة مالية إضافية» فيمنع تغيير
+        # البلد. نحذفها هنا ليبقى للشركة سنة واحدة كما كانت قبل عبور السنة.
+        from core.models import FiscalYear
+        from django.utils import timezone
+
+        FiscalYear.objects.filter(company=cls.company).exclude(name=str(timezone.localdate().year)).delete()
         # شركة الإعداد الأولي تُبذر بأكواد الضريبة المصرية ونسب الخصم.
         seed_tax_codes(cls.company)
         seed_wht_rates(cls.company)

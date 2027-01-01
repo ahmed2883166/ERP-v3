@@ -153,6 +153,11 @@ class ClosedPeriodReversalTests(TestCase):
     def test_no_later_open_period_refuses_clearly_without_posting(self):
         accrual = self._record_accrual(record_date=datetime.date(2026, 12, 10))
         self._close_month(2026, 12)
+        # «لا فترة لاحقة مفتوحة» شرط صريح: مساعد الاختبار يفتح السنة السابقة
+        # والحالية لعبور رأس السنة، فتُقفل هنا كل فترة بعد ديسمبر ٢٠٢٦.
+        Period.objects.filter(
+            fiscal_year__company=self.company, start_date__gt=datetime.date(2026, 12, 31)
+        ).update(is_closed=True)
 
         with self.assertRaisesMessage(ValidationError, "لا توجد فترة مفتوحة لاحقة"):
             reverse_accrual(accrual.pk)

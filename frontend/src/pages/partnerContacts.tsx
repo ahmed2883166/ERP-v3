@@ -162,7 +162,7 @@ export function PartnerContacts({
                     {contact.is_primary ? (
                       <span className="badge">أساسية</span>
                     ) : canEdit ? (
-                      <Button variant="ghost" size="sm" type="button" disabled={busy} onClick={() => void makePrimary(contact)}>
+                      <Button variant="outline-secondary" size="sm" type="button" disabled={busy} onClick={() => void makePrimary(contact)}>
                         تعيين أساسية
                       </Button>
                     ) : (
@@ -172,7 +172,7 @@ export function PartnerContacts({
                   <td>
                     {canEdit && (
                       <>
-                        <Button variant="ghost" size="sm" type="button" onClick={() => startEdit(contact)}>
+                        <Button variant="outline-secondary" size="sm" type="button" onClick={() => startEdit(contact)}>
                           تعديل
                         </Button>
                         <Button variant="outline-danger" size="sm" type="button" disabled={busy} onClick={() => void remove(contact)}>
@@ -223,7 +223,7 @@ export function PartnerContacts({
               {editing != null ? "حفظ التعديل" : "إضافة جهة اتصال"}
             </Button>
             {editing != null && (
-              <Button variant="ghost" size="sm" type="button" onClick={reset}>
+              <Button variant="outline-secondary" size="sm" type="button" onClick={reset}>
                 إلغاء
               </Button>
             )}

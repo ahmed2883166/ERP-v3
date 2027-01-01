@@ -116,7 +116,7 @@ export function PartnerMerge({
             ))}
           </select>
         </label>
-        <Button type="button" size="sm" variant="ghost" disabled={busy || !duplicateId} onClick={() => void loadPreview()}>
+        <Button type="button" size="sm" variant="outline-secondary" disabled={busy || !duplicateId} onClick={() => void loadPreview()}>
           معاينة ما سينتقل
         </Button>
       </div>

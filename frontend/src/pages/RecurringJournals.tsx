@@ -152,7 +152,7 @@ export default function RecurringJournalsPage() {
                     <td>{template.auto_post ? "تلقائي" : "مسودة"}</td>
                     <td>
                       {canPost && (
-                        <Button variant="ghost" size="sm" type="button" disabled={busy} onClick={() => void generate(template)}>
+                        <Button variant="outline-secondary" size="sm" type="button" disabled={busy} onClick={() => void generate(template)}>
                           توليد المستحق
                         </Button>
                       )}
@@ -280,7 +280,7 @@ export default function RecurringJournalsPage() {
           </div>
           <div style={{ display: "flex", gap: "0.5rem", marginTop: "0.5rem" }}>
             <Button
-              variant="ghost"
+              variant="outline-secondary"
               size="sm"
               type="button"
               onClick={() => setLines([...lines, { account: "", side: "debit", amount: "" }])}

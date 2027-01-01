@@ -434,6 +434,69 @@ def set_opening_balance(*, partner, kind: str, new_opening_balance, reason, entr
 MERGE_CONFLICT_FIELDS = ("tax_number", "phone")
 
 
+def merge_preview(primary, duplicate):
+    """ما الذي سيتنقل في الدمج — بلا أي كتابة (ه١٤).
+
+    الشاشة تعرض هذا قبل التنفيذ: عدد المستندات لكل موديل، والأرصدة
+    الافتتاحية الثلاثة (الأساسي · المكرر · المجموع)، وعدد جهات الاتصال،
+    والتعارضات في البيانات الأساسية التي تحتاج تأكيدًا صريحًا.
+    """
+    from django.apps import apps as django_apps
+
+    model = type(primary)
+    if type(duplicate) is not model:
+        raise ValidationError("لا يمكن دمج عميل في مورّد أو العكس.")
+    if primary.pk == duplicate.pk:
+        raise ValidationError("لا يمكن دمج الطرف في نفسه.")
+    if primary.company_id != duplicate.company_id:
+        raise ValidationError("الطرفان من شركتين مختلفتين — الدمج بين شركتين ممنوع.")
+    if duplicate.merged_into_id is not None:
+        raise ValidationError(f"«{duplicate.name}» مدمج بالفعل في «{duplicate.merged_into.name}» — لا يُدمج مرتين.")
+    conflicts = []
+    for field_name in MERGE_CONFLICT_FIELDS:
+        left = (getattr(primary, field_name, "") or "").strip()
+        right = (getattr(duplicate, field_name, "") or "").strip()
+        if left and right and left != right:
+            label = model._meta.get_field(field_name).verbose_name
+            conflicts.append(f"{label}: «{left}» مقابل «{right}»")
+    moved = {}
+    for candidate in django_apps.get_models():
+        if candidate is model:
+            continue
+        for field in candidate._meta.fields:
+            if field.related_model is not model or getattr(field, "many_to_many", False):
+                continue
+            count = candidate.objects.filter(**{field.name: duplicate}).count()
+            if count:
+                key = f"{candidate._meta.label}.{field.name}"
+                moved[key] = moved.get(key, 0) + count
+    contacts = 0
+    for candidate in django_apps.get_models():
+        if candidate._meta.model_name == "partnercontact":
+            field = "customer" if model._meta.model_name == "customer" else "supplier"
+            contacts = candidate.objects.filter(**{field: duplicate}).count()
+    balances = None
+    if hasattr(primary, "opening_balance"):
+        left = primary.opening_balance or Decimal("0")
+        right = duplicate.opening_balance or Decimal("0")
+        balances = {
+            "primary": str(left),
+            "duplicate": str(right),
+            "total": str(left + right),
+        }
+    return {
+        "primary_id": primary.pk,
+        "primary_name": primary.name,
+        "duplicate_id": duplicate.pk,
+        "duplicate_name": duplicate.name,
+        "moved": moved,
+        "contacts": contacts,
+        "balances": balances,
+        "conflicts": conflicts,
+        "needs_confirmation": bool(conflicts),
+    }
+
+
 def merge_parties(primary, duplicate, *, actor=None, confirm_conflict=False):
     """دمج طرف مكرر في الأساسي — عميل أو مورّد.
 

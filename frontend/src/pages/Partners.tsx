@@ -7,6 +7,7 @@ import { usePermissions } from "../permissions";
 import { DataTable, Card, ErrorBox, Loading, PageHeader, StatusBadge, useLoad } from "../components/ui";
 import { SectionTabPanel, SectionTabs } from "../components/SectionTabs";
 import { PartnerContacts } from "./partnerContacts";
+import { PartnerMerge } from "./partnerMerge";
 import { JournalEntryCard, JournalInlineLink } from "../components/JournalEntryCard";
 import { ListFilters, useDebouncedValue } from "../components/ListFilters";
 import { Button } from "../components/Button";
@@ -37,7 +38,7 @@ function PartnerSection({
   const canEdit = hasPerm("partners:edit");
   const canDelete = hasPerm("partners:edit");
   // تاب لكل صف مفتوح: «بيانات» أو «جهات الاتصال» (هـ١٥) — بلا صفحة تفاصيل جديدة.
-  const [rowTab, setRowTab] = useState<Record<number, "data" | "contacts">>({});
+  const [rowTab, setRowTab] = useState<Record<number, "data" | "contacts" | "merge">>({});
   const [name, setName] = useState("");
   // كارت قيد الرصيد الافتتاحي: القيد يُقرأ بمصدره (نوع الافتتاح + معرّف الطرف)
   // فلا حاجة لحقل جديد فى مسلسل الطرف ولا استعلام لكل صف.
@@ -566,6 +567,7 @@ function PartnerSection({
                     tabs={[
                       { key: "data", label: "بيانات" },
                       { key: "contacts", label: "جهات الاتصال" },
+                      { key: "merge", label: "دمج مكرر" },
                     ]}
                     active={rowTab[p.id] ?? "data"}
                     onChange={(tab) => setRowTab((prev) => ({ ...prev, [p.id]: tab }))}
@@ -597,6 +599,17 @@ function PartnerSection({
                     </span>
                   )}
                 </div>
+                  </SectionTabPanel>
+                  <SectionTabPanel tab="merge" active={rowTab[p.id] === "merge"} idPrefix={`partner-${p.id}`}>
+                    <PartnerMerge
+                      partner={p}
+                      isCustomer={isCustomer}
+                      companyId={companyId}
+                      candidates={list.data ?? []}
+                      onMerged={async () => {
+                        list.setData(await apiGet<Partner[]>(listUrl()));
+                      }}
+                    />
                   </SectionTabPanel>
                   <SectionTabPanel tab="contacts" active={rowTab[p.id] === "contacts"} idPrefix={`partner-${p.id}`}>
                     <PartnerContacts

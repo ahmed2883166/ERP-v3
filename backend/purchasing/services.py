@@ -4774,7 +4774,42 @@ def _reverse_payment_advance(advance, *, user=None):
     return advance
 
 
-def reverse_supplier_payment(payment: SupplierPayment, user=None, entry_date=None) -> SupplierPayment:
+def _is_cheque_clearance_payment(payment) -> bool:
+    """هل هذه الدفعة صرفُ شيك صادر؟
+
+    الشيك الصادر يُصرف عبر دفعة مورّد واحدة لكل جزء، وكل جزء يُسجَّل صفًا
+    دائمًا في `ChequeClearance`. الصف يبقى بعد عكس التحصيل (سجل تاريخي)،
+    و`clearance_payment_id` يحمل آخر دفعة فقط — فالفحص عليه وحده كان يترك
+    الدفعات الأقدم بلا حارس.
+    """
+    from cheques.models import Cheque, ChequeClearance
+
+    entry = payment.treasury_transaction.journal_entry if payment.treasury_transaction_id else None
+    if entry is not None and ChequeClearance.objects.filter(journal_entry=entry).exists():
+        return True
+    return Cheque.objects.filter(clearance_payment_id=payment.pk).exists()
+
+
+def _cheque_for_clearance_payment(payment):
+    """الشيك الذي صُرف بهذه الدفعة (لرسالة التوجيه: رقم الورقة وتاريخ الجزء)."""
+    from cheques.models import Cheque, ChequeClearance
+
+    cheque = Cheque.objects.filter(clearance_payment_id=payment.pk).first()
+    if cheque is not None:
+        return cheque
+    entry = payment.treasury_transaction.journal_entry if payment.treasury_transaction_id else None
+    if entry is None:
+        return None
+    row = ChequeClearance.objects.filter(journal_entry=entry).select_related("cheque").first()
+    return row.cheque if row is not None else None
+
+
+def reverse_supplier_payment(
+    payment: SupplierPayment,
+    user=None,
+    entry_date=None,
+    allow_cheque_clearance: bool = False,
+) -> SupplierPayment:
     """عكس مترابط لدفعة مورّد: الأصل محفوظ، وقيد العكس يلغي القيد
     وحركة الخزينة (reverse_journal يردّ رصيد الخزينة التشغيلي)،
     فتعود المستحقات والتخصيصات كما كانت لأن كل حسابات المستحق
@@ -4797,10 +4832,19 @@ def reverse_supplier_payment(payment: SupplierPayment, user=None, entry_date=Non
 
     if entry.status != JournalEntry.Status.POSTED:
         raise ValueError("قيد دفعة المورّد غير مرحّل أو معكوس بالفعل — لا يمكن عكس الدفعة.")
-    from cheques.models import Cheque
-
-    if Cheque.objects.filter(clearance_payment_id=payment.pk, status=Cheque.Status.CLEARED).exists():
-        raise ValueError("الدفعة صرف شيك محصَّل — ارتدّ الشيك أولًا بدل عكس الدفعة مباشرة.")
+    # الدفعة التي صرفت شيكًا لا تُعكس من شاشة دفعات الموردين: مسار الشيك هو
+    # صاحب حالة الورقة (`collected_amount` والحالة وخط التحصيل)، وعكسه من هنا
+    # كان يردّ البنك و٢٠٠٠ ويترك الشيك محصَّلًا بالكامل — ثلاثة أرقام تتفق
+    # والورقة على غيرها. مسار الشيك يمرّ بهذه الدالة بعلم صريح
+    # (`allow_cheque_clearance`) بعد أن يكتب حالة الشيك ومبلغه المحصَّل.
+    if not allow_cheque_clearance and _is_cheque_clearance_payment(payment):
+        cheque = _cheque_for_clearance_payment(payment)
+        raise ValueError(
+            f"هذه الدفعة صرفُ الشيك رقم {cheque.cheque_number if cheque else ''} — عكسها من شاشة الشيك "
+            f"(عكس التحصيل) لا من شاشة دفعات الموردين. عكس الجزء المؤرخ "
+            f"{payment.payment_date} بمبلغ {payment.amount} هناك يردّه على الورقة ويصحّح حالتها "
+            "ومبلغها المحصَّل مع القيد والبنك."
+        )
     reversed_alloc = (
         payment.allocations.select_related("invoice").exclude(invoice__status=PurchaseInvoice.Status.POSTED).first()
     )

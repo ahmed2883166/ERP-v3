@@ -577,7 +577,9 @@ def undo_issue(cheque, *, user=None, entry_date=None):
         if payment is None:
             raise ValueError("دفعة إصدار الشيك المؤجل غير موجودة — راجع سجل التدقيق.")
         if payment.status != "REVERSED":
-            reversal = reverse_supplier_payment(payment, user=user, entry_date=entry_date).reversal_entry
+            reversal = reverse_supplier_payment(
+                payment, user=user, entry_date=entry_date, allow_cheque_clearance=True
+            ).reversal_entry
     # دفعات الاستحقاق المربوطة بالشيك: تُعكس بدالتها الموجودة (تُعيد المبلغ
     # للالتزام وتردّ البنك)، فلا تبقى 2120 مدينة بعد إلغاء الشيك.
     for accrual_payment in cheque.accrual_payments.filter(status="POSTED"):

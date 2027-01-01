@@ -7,7 +7,7 @@ from django.db import migrations, models
 class Migration(migrations.Migration):
     dependencies = [
         ("core", "0034_company_post_dated_cheques_default_enabled"),
-        ("retail", "0091_salesreturn_price_list"),
+        ("retail", "0092_customeradvance_source_sales_return"),
     ]
 
     operations = [

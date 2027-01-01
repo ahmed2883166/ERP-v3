@@ -79,7 +79,7 @@ def unbackfill(apps, schema_editor):
 
 class Migration(migrations.Migration):
     dependencies = [
-        ("retail", "0092_stock_layer_consumption"),
+        ("retail", "0093_stock_layer_consumption"),
     ]
 
     operations = [

@@ -37,7 +37,7 @@ from decimal import Decimal, ROUND_DOWN, ROUND_HALF_UP
 from django.db import IntegrityError, transaction
 from django.utils import timezone
 
-from .models import Product, Stock, StockCostLayer, StockMovement
+from .models import Product, Stock, StockCostLayer, StockLayerConsumption, StockMovement
 from core.clock import today as clock_today
 
 logger = logging.getLogger(__name__)
@@ -451,8 +451,9 @@ def _log_movement(
     warehouse=None,
     location=None,
     movement_date=None,
+    layer_breakdown=None,
 ):
-    return StockMovement.objects.create(
+    movement = StockMovement.objects.create(
         company=company,
         branch=branch,
         warehouse=warehouse,
@@ -466,6 +467,43 @@ def _log_movement(
         created_by=created_by,
         movement_date=_movement_date(movement_date),
     )
+    _record_layer_consumption(
+        movement=movement,
+        chunks=layer_breakdown,
+        source_type=source_type,
+        source_id=source_id,
+    )
+    return movement
+
+
+def _record_layer_consumption(*, movement, chunks, source_type="", source_id=""):
+    """يسجّل صرف الطبقات في جدول مفهرس — نقطة واحدة لكل حركة صرف.
+
+    ``chunks`` هي نفس شرائح محرك التكلفة (layer_id/quantity/unit_cost)؛
+    الشريحة بلا طبقة (مخزون قديم بلا طبقات، أو طريقة AVG/STD) لا سطر لها،
+    لأن السؤال «أنهي طبقة اتصرفت» بلا جواب فيها.
+    """
+    if not chunks:
+        return
+    rows = []
+    for chunk in chunks:
+        layer_id = chunk.get("layer_id")
+        if layer_id is None:
+            continue
+        rows.append(
+            StockLayerConsumption(
+                company=movement.company,
+                branch=movement.branch,
+                movement=movement,
+                layer_id=layer_id,
+                quantity=Decimal(str(chunk["quantity"])),
+                unit_cost=Decimal(str(chunk["unit_cost"])),
+                source_type=source_type or movement.source_type,
+                source_id=str(source_id or movement.source_id or ""),
+            )
+        )
+    if rows:
+        StockLayerConsumption.objects.bulk_create(rows)
 
 
 def current_unit_cost(company, branch, product, warehouse=None) -> Decimal:
@@ -1323,6 +1361,7 @@ def _consume_detail(
         warehouse=resolved,
         location=location,
         movement_date=movement_date,
+        layer_breakdown=chunks,
     )
     return total, chunks
 
@@ -1596,6 +1635,7 @@ def consume_stock_at_cost(
         warehouse=resolved,
         location=location,
         movement_date=movement_date,
+        layer_breakdown=chunks,
     )
     if cost_variance != 0:
         _post_cost_variance_journal(
@@ -3301,6 +3341,7 @@ def consume_stock_layers(
             created_by=created_by,
             warehouse=layer.warehouse,
             movement_date=movement_date,
+            layer_breakdown=[{"layer_id": layer.pk, "quantity": quantity, "unit_cost": layer.unit_cost}],
         )
         total += quantity * unit_cost
     return total.quantize(CENT, rounding=ROUND_HALF_UP)

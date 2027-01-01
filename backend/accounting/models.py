@@ -766,6 +766,288 @@ class AccountingSettings(models.Model):
         verbose_name="حساب إيراد المبيعات الافتراضي",
         related_name="settings_default_revenue",
     )
+    # حسابات المرتبات الأساسية: مصروف المرتبات (6200)، صافي المستحق
+    # للموظفين (2200)، ضريبة كسب العمل المستحقة (2110)، وسلف الموظفين
+    # (1150). كانت محفورة في ترحيل المرتب وسداده وفي تسوية العهدة،
+    # وget_or_create_account كان يُنشئها في دليل الشركة إن غابت. الربط
+    # هنا، وغيابه يرجع للكود القياسي فقط.
+    payroll_expense_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب مصروف المرتبات",
+        related_name="settings_payroll_expense",
+    )
+    payroll_payable_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب صافي المرتبات المستحقة",
+        related_name="settings_payroll_payable",
+    )
+    payroll_tax_payable_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب ضريبة كسب العمل المستحقة",
+        related_name="settings_payroll_tax_payable",
+    )
+    employee_loan_receivable_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب سلف الموظفين",
+        related_name="settings_employee_loan",
+    )
+    # رصيد افتتاحي (حقوق ملكية): الطرف المقابل لأرصدة العملاء والموردين
+    # والخزائن الافتتاحية، وللرصيد الافتتاحي في قيد الافتتاح العام. كان
+    # الكود 3100 محفورًا في مسارات الأطراف والخزينة والافتتاحي. الربط هنا،
+    # وغيابه يرجع للكود القياسي فقط.
+    opening_equity_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب الرصيد الافتتاحي (حقوق ملكية)",
+        related_name="settings_opening_equity",
+    )
+    # فروق الجرد: عجز/زيادة النقدية في إقفال الخزينة والعهدة (5790)، وفروق
+    # جرد/تلف المخزون وإهلاك الأصول (5200). حركات يومية، وكان الكود محفورًا
+    # وget_or_create_account يُنشئه في دليل الشركة إن غاب. الربط هنا، وغيابه
+    # يرجع للكود القياسي فقط.
+    cash_count_variance_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب فروق جرد النقدية",
+        related_name="settings_cash_count_variance",
+    )
+    stock_count_variance_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب فروق جرد المخزون",
+        related_name="settings_stock_count_variance",
+    )
+    # تكاليف المشاريع (6300): مصروف مباشر على مشروع مقاولات — صرفية،
+    # مصروف مباشر، إتلاف مواد على مشروع، ودفعة مقاول باطن بلا شهادة.
+    # كان الكود محفورًا في مسارات المقاولات وget_or_create_account كان
+    # يُنشئه في دليل الشركة. الربط هنا، وغيابه يرجع للكود القياسي فقط.
+    project_cost_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب تكاليف المشاريع",
+        related_name="settings_project_cost",
+    )
+    # العهد والدفعات: عهد الموظفين (1160) ومصروف الرحلة عليها، عهد
+    # السائقين (1170)، ودفعات ومطالبات أصحاب العربيات (1180). أصول
+    # تشغيلية يومية كانت أكوادها محفورة في الموارد البشرية واللوجستيك،
+    # وget_or_create_account كان يُنشئها في دليل الشركة. الربط هنا،
+    # وغيابه يرجع للكود القياسي فقط.
+    employee_custody_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب عهد الموظفين",
+        related_name="settings_employee_custody",
+    )
+    driver_custody_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب عهد السائقين",
+        related_name="settings_driver_custody",
+    )
+    owner_advance_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب دفعات ومطالبات أصحاب العربيات",
+        related_name="settings_owner_advance",
+    )
+    # حسابات وسيطة: قبض غير مصنّف (2190) التزامًا حتى يُصنَّف، وحساب
+    # جارٍ بين الفروع (1900) الطرف المقابل لنقل المخزون والأصول بين
+    # فرعين. كانا محفورين في الخزينة والتحويل المخزني. الربط هنا، وغيابه
+    # يرجع للكود القياسي فقط.
+    unclassified_receipt_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب القبض غير المصنّف",
+        related_name="settings_unclassified_receipt",
+    )
+    inter_branch_clearing_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب جارٍ بين الفروع",
+        related_name="settings_inter_branch_clearing",
+    )
+    # إيراد الخدمات الطبية (4310): إيراد الزيارة والباقة العادية. كان
+    # الكود محفورًا في مسارات القطاع الطبي وget_or_create_account كان
+    # يُنشئه في دليل الشركة. الربط هنا، وغيابه يرجع للكود القياسي فقط.
+    medical_revenue_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب إيرادات الخدمات الطبية",
+        related_name="settings_medical_revenue",
+    )
+    # أعمال تحت التنفيذ (1240)، وبضاعة مسلّمة لم تُفوتر (1210)، ومحجوزات
+    # المستخلصات (1310 مدين للمقاول / 2300 التزام لمقاولي الباطن). أصول
+    # والتزامات تشغيلية كانت أكوادها محفورة في الخدمات والمقاولات والمبيعات،
+    # وget_or_create_account كان يُنشئها في دليل الشركة. الربط هنا، وغيابه
+    # يرجع للكود القياسي فقط.
+    work_in_progress_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب أعمال تحت التنفيذ",
+        related_name="settings_work_in_progress",
+    )
+    delivered_not_invoiced_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب بضاعة مسلّمة لم تُفوتر",
+        related_name="settings_delivered_not_invoiced",
+    )
+    retention_receivable_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب محجوز ضمان مستخلصات — مدين",
+        related_name="settings_retention_receivable",
+    )
+    retention_payable_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب محجوز ضمان مقاولي الباطن",
+        related_name="settings_retention_payable",
+    )
+    # أدوار متفرقة: خصم منبع مدين (1140)، أرباح مرحلة (3200)، إيراد
+    # خدمات (4100)، خدمات مشتراة (5300)، زكاة مستحقة (2220)، وفروق تسوية
+    # ضريبية (5990). كلها كانت أكوادًا محفورة في مساراتها. الربط هنا،
+    # وغيابه يرجع للكود القياسي فقط.
+    wht_receivable_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب ضريبة خصم منبع مدينة",
+        related_name="settings_wht_receivable",
+    )
+    retained_earnings_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب أرباح مرحلة",
+        related_name="settings_retained_earnings",
+    )
+    services_revenue_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب إيرادات الخدمات",
+        related_name="settings_services_revenue",
+    )
+    purchased_services_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب خدمات مشتراة",
+        related_name="settings_purchased_services",
+    )
+    zakat_payable_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب زكاة مستحقة",
+        related_name="settings_zakat_payable",
+    )
+    tax_settlement_difference_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب فروقات تسوية ضريبية",
+        related_name="settings_tax_settlement_difference",
+    )
+    # آخر أدوار الترحيل: إيراد عقود المقاولات (4300)، مصروف الزكاة (6220)،
+    # حصة صاحب العمل في التأمينات (6210)، مديونية تأمينات الموظف (1156)،
+    # شطب الأدوية (5700)، وتكلفة النقل المؤجلة (1220). الربط هنا، وغيابه
+    # يرجع للكود القياسي فقط.
+    contract_revenue_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب إيرادات عقود المقاولات",
+        related_name="settings_contract_revenue",
+    )
+    zakat_expense_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب مصروف الزكاة",
+        related_name="settings_zakat_expense",
+    )
+    employer_insurance_expense_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب حصة صاحب العمل في التأمينات",
+        related_name="settings_employer_insurance_expense",
+    )
+    employee_insurance_receivable_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب مديونية تأمينات الموظف",
+        related_name="settings_employee_insurance_receivable",
+    )
+    medicine_writeoff_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب شطب أدوية مصروفة",
+        related_name="settings_medicine_writeoff",
+    )
+    deferred_transport_cost_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب تكلفة نقل مؤجلة",
+        related_name="settings_deferred_transport_cost",
+    )
     input_vat_account = models.ForeignKey(
         ChartOfAccount,
         on_delete=models.PROTECT,

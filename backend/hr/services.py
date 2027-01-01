@@ -25,13 +25,24 @@ from django.utils import timezone
 
 from accounting.models import ChartOfAccount, JournalEntry
 from accounting.services import (
+    PAYROLL_EXPENSE_CODE,
+    PAYROLL_PAYABLE_CODE,
     EFFECTIVE_STATUSES,
     accrued_expense_account,
     branch_line_q,
+    employee_custody_account,
+    employee_insurance_receivable_account,
+    employer_insurance_expense_account,
     general_expense_account,
     get_or_create_account,
     insurance_payable_account,
     insurance_payable_account_for_seeding,
+    employee_loan_receivable_account_for_seeding,
+    payroll_expense_account_for_seeding,
+    payroll_payable_account_for_seeding,
+    payroll_tax_payable_account_for_seeding,
+    payroll_payable_account,
+    payroll_tax_payable_account,
     post_journal,
     reverse_journal,
     reversal_document_date,
@@ -2332,13 +2343,16 @@ PAYROLL_DEBT_ACCOUNT = "1157"
 def _payroll_accounts(company):
     """حسابات المرتبات — تُنشأ إن لم توجد (لشركات أُنشئت قبل إضافتها)."""
     return {
-        "expense": get_or_create_account(company, "6200"),
-        "payable": get_or_create_account(company, "2200"),
-        "tax_payable": get_or_create_account(company, "2110"),
+        # مسار تجهيز: الربط يسبق، والكود القياسي يُنشأ إن غاب (شركات أُنشئت
+        # قبل إضافة الحساب لدليلها). الترحيل نفسه يبقى على القراءة الصارمة.
+        "expense": payroll_expense_account_for_seeding(company),
+        "payable": payroll_payable_account_for_seeding(company),
+        "tax_payable": payroll_tax_payable_account_for_seeding(company),
+        # بذر الحساب عند غيابه يبقى كما في fields-a (insurance_payable_account_for_seeding).
         "insurance_payable": insurance_payable_account_for_seeding(company),
-        "employer_insurance_expense": get_or_create_account(company, "6210"),
-        "loan_receivable": get_or_create_account(company, "1150"),
-        "insurance_receivable": get_or_create_account(company, "1156"),
+        "employer_insurance_expense": employer_insurance_expense_account(company),
+        "loan_receivable": employee_loan_receivable_account_for_seeding(company),
+        "insurance_receivable": employee_insurance_receivable_account(company),
         # HR-17: صافي المرتب السالب مديونية على الموظف، لا التزام سالب على الشركة.
         "employee_debt": get_or_create_account(company, PAYROLL_DEBT_ACCOUNT),
     }
@@ -2412,8 +2426,8 @@ def payroll_type_accounts(company, account_type):
     if expense is not None and payable is not None:
         return expense, payable, False
     # القياسيان: مصروف الرواتب المجمّع والمستحق المجمّع.
-    expense = expense or get_or_create_account(company, "6200")
-    payable = payable or get_or_create_account(company, "2200")
+    expense = expense or get_or_create_account(company, PAYROLL_EXPENSE_CODE)
+    payable = payable or get_or_create_account(company, PAYROLL_PAYABLE_CODE)
     if expense is None or payable is None:
         raise ValidationError(
             f"حسابات {label} غير مربوطة، والحسابان القياسيان (6200/2200) غير موجودين — "
@@ -3078,7 +3092,7 @@ def pay_payroll_cycle(
     # قفل حساب التزام المرتبات (2200) قبل قراءة رصيده: دورتان
     # متزامنتان كانتا تقرآن نفس الرصيد وتعتمدان عليه فتُصرف نفس
     # الالتزام مرتين.
-    liability_account = get_or_create_account(cycle.company, "2200")
+    liability_account = payroll_payable_account(cycle.company)
     ChartOfAccount.objects.select_for_update().filter(pk=liability_account.pk).first()
     due = payroll_cycle_due(cycle)
     paid_before = payroll_cycle_paid_total(cycle)
@@ -3536,7 +3550,7 @@ def available_liability_balance(company, branch=None):
     بلا فرع (لا تُحسب في فرع واحد فلا تُحسب مرتين)؛ None = الشركة
     كلها، وهو رقم مدير الشركة/branch:all وحده.
     """
-    account = get_or_create_account(company, "2200")
+    account = payroll_payable_account(company)
     from accounting.models import JournalLine
 
     lines = JournalLine.objects.filter(
@@ -3572,13 +3586,15 @@ def _require_past_or_today(value):
 
 
 def _entity_liability_account(company, liability):
-    """حساب التزام الجهة: التأمينات من ربط إعدادات المحاسبة، والضريبة بكودها.
+    """حساب التزام الجهة: كل دور من ربط إعدادات المحاسبة، والكود سقوطًا أخيرًا.
 
     الحساب واحد في الترحيل والسداد والتقرير — وإلا قيّد الترحيل على حساب
-    مربوط وقرأ السداد 2210 فظهر المستحق صفرًا ورفض السداد.
+    مربوط وقرأ السداد الكود القياسي فظهر المستحق صفرًا ورفض السداد.
     """
     if liability == "insurance":
         return insurance_payable_account(company)
+    if liability == "tax":
+        return payroll_tax_payable_account(company)
     code, _label = ENTITY_LIABILITY_ACCOUNTS[liability]
     return get_or_create_account(company, code)
 
@@ -3607,6 +3623,8 @@ def payroll_entity_dues(company, branch=None, as_of=None):
             lines = lines.filter(branch_line_q(branch))
         totals = lines.aggregate(credit=Sum("credit"), debit=Sum("debit"))
         dues[key] = {
+            # كود الحساب المحلول لا الكود القياسي: تقرير المستحق يجب أن
+            # يسمّي الحساب الذي قرأ منه فعلًا.
             "account_code": account.code,
             "label_ar": label,
             "due": str(money((totals["credit"] or Decimal("0")) - (totals["debit"] or Decimal("0")))),
@@ -10080,7 +10098,7 @@ def pay_trip_advance(trip_id, treasury_account, actor=None, branch=None):
         raise ValidationError("لا سلفة مسجلة لهذه المهمة؛ سوِّها مباشرة بعد التنفيذ.")
     if treasury_account.company_id != trip.company_id or not treasury_account.is_active:
         raise ValidationError("حساب الخزينة غير نشط أو لا يتبع الشركة.")
-    custody = get_or_create_account(trip.company, "1160")
+    custody = employee_custody_account(trip.company)
     txn = post_treasury_transaction(
         company=trip.company,
         treasury_account=treasury_account,
@@ -10140,7 +10158,7 @@ def settle_business_trip(trip_id, actual_amount=None, actor=None, branch=None):
     advance = Decimal("0") if trip.advance_reversal_transaction_id else money(trip.advance_amount)
     difference = money(actual_base - advance)
     expense = trip.expense_account or general_expense_account(trip.company)
-    custody = get_or_create_account(trip.company, "1160")
+    custody = employee_custody_account(trip.company)
     payable = trip.payable_account or accrued_expense_account(trip.company)
     lines = []
     if actual_base > 0:
@@ -10257,7 +10275,7 @@ def settle_trip_difference(trip_id, treasury_account, actor=None, branch=None):
             branch=trip.employee.branch or treasury_account.branch,
         )
     else:
-        custody = get_or_create_account(trip.company, "1160")
+        custody = employee_custody_account(trip.company)
         txn = post_treasury_transaction(
             company=trip.company,
             treasury_account=treasury_account,
@@ -10350,7 +10368,7 @@ def reverse_business_trip(trip_id, actor=None, branch=None, entry_date=None):
         _log_trip_reversal(trip, actor, "settlement_reversed")
         return trip
     if trip.status == BusinessTrip.Status.ADVANCE_PAID and trip.advance_transaction_id:
-        custody = get_or_create_account(trip.company, "1160")
+        custody = employee_custody_account(trip.company)
         # تاريخ العكس نفسه المستخدم في فرع التسوية أعلاه: يوم العكس، لا
         # تاريخ صرف السلفة.
         advance_reversal_date = _trip_reversal_date(entry_date, trip.advance_transaction.transaction_date)

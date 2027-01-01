@@ -563,7 +563,8 @@ def _create_partner_row(entity_key, company, values, actor):
 
 def _create_account_rows(company, rows, branch, actor):
     """قيد افتتاحي عام واحد من كل السطور الصالحة — عبر خدمة القيد نفسها."""
-    from accounting.opening import OPENING_EQUITY_CODE, post_opening_entry
+    from accounting.opening import post_opening_entry
+    from accounting.services import OPENING_EQUITY_CODE
 
     lines = [
         {"account": r["values"]["account"], "debit": r["values"]["debit"], "credit": r["values"]["credit"]}

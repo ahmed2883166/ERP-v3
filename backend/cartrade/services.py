@@ -6,6 +6,7 @@ from accounting.services import (
     post_journal,
     resolve_tree_account,
     reverse_journal,
+    stock_count_variance_account,
     supplier_control_account,
 )
 from audit.services import log_action
@@ -789,7 +790,7 @@ def write_off_damaged_vehicle(vehicle, *, reason, write_off_date=None, user=None
 
     لا شطب لعربية محجوزة (حرّر الحجز أولًا) ولا مباعة ولا ملغاة ولا مشطوبة.
     """
-    from accounting.services import get_or_create_account, post_journal
+    from accounting.services import post_journal
     from retail.accounts import ProductAccountResolver
     from retail.costing import consume_stock_detail
     from retail.models import ProductSerial, StockMovement
@@ -864,7 +865,7 @@ def write_off_damaged_vehicle(vehicle, *, reason, write_off_date=None, user=None
             entry_date=write_off_date,
             description=f"شطب عربية تالفة {v.chassis_number} — {reason[:200]}",
             lines=[
-                {"account": get_or_create_account(v.company, "5200"), "debit": value, "credit": Decimal("0")},
+                {"account": stock_count_variance_account(v.company), "debit": value, "credit": Decimal("0")},
                 *resolver.lines([(v.product, value)], field="inventory_account", side="credit"),
             ],
             source_type="cartrade_vehicle_writeoff",
@@ -931,9 +932,8 @@ def reverse_write_off_damaged_vehicle(vehicle, *, reason="", user=None, branch_s
     # بند ١١ (مسح الموديولات): قيمة الشطب = مدين سطر مصروف الشطب (5200)
     # وحده. كان مجموع كل مدين في القيد، فأي سطر مدين إضافي (تسوية، فرق
     # تكلفة) يضخّم قيمة العربية العائدة للمخزون.
-    from accounting.services import get_or_create_account
 
-    write_off_account_id = get_or_create_account(v.company, "5200").pk
+    write_off_account_id = stock_count_variance_account(v.company).pk
     value = sum(
         (line.debit for line in entry.lines.all() if line.account_id == write_off_account_id),
         Decimal("0"),

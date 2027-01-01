@@ -800,6 +800,40 @@ BANK_FEES_CODE = "6010"
 DEFAULT_REVENUE_CODE = "4000"
 UNREALIZED_FX_GAIN_CODE = "4720"
 UNREALIZED_FX_LOSS_CODE = "5720"
+PAYROLL_EXPENSE_CODE = "6200"
+PAYROLL_PAYABLE_CODE = "2200"
+PAYROLL_TAX_PAYABLE_CODE = "2110"
+EMPLOYEE_LOAN_CODE = "1150"
+OPENING_EQUITY_CODE = "3100"
+CASH_COUNT_VARIANCE_CODE = "5790"
+STOCK_COUNT_VARIANCE_CODE = "5200"
+PROJECT_COST_CODE = "6300"
+EMPLOYEE_CUSTODY_CODE = "1160"
+DRIVER_CUSTODY_CODE = "1170"
+OWNER_ADVANCE_CODE = "1180"
+MEDICAL_REVENUE_CODE = "4310"
+EXPIRED_PACKAGE_REVENUE_CODE = "4315"
+UNCLASSIFIED_RECEIPT_CODE = "2190"
+INTER_BRANCH_CLEARING_CODE = "1900"
+WIP_CODE = "1240"
+DELIVERED_NOT_INVOICED_CODE = "1210"
+RETENTION_RECEIVABLE_CODE = "1310"
+RETENTION_PAYABLE_CODE = "2300"
+WHT_RECEIVABLE_CODE = "1140"
+RETAINED_EARNINGS_CODE = "3200"
+SERVICES_REVENUE_CODE = "4100"
+PURCHASED_SERVICES_CODE = "5300"
+ZAKAT_PAYABLE_CODE = "2220"
+TAX_SETTLEMENT_DIFFERENCE_CODE = "5990"
+CONTRACT_REVENUE_CODE = "4300"
+ZAKAT_EXPENSE_CODE = "6220"
+EMPLOYER_INSURANCE_EXPENSE_CODE = "6210"
+EMPLOYEE_INSURANCE_RECEIVABLE_CODE = "1156"
+MEDICINE_WRITEOFF_CODE = "5700"
+DEFERRED_TRANSPORT_COST_CODE = "1220"
+BANK_INCOME_CODE = "4200"
+OWNER_INSURANCE_CODE = "2320"
+OWNER_SAVINGS_CODE = "2321"
 TRANSPORT_COST_CODE = "6100"
 EXPORT_COST_CODE = "6110"
 
@@ -829,6 +863,36 @@ ACCOUNT_SETTING_LABELS = {
     "general_expense_account": "المصروفات العمومية والإدارية",
     "bank_fees_account": "المصروفات البنكية والعمولات",
     "default_revenue_account": "إيراد المبيعات الافتراضي",
+    "payroll_expense_account": "مصروف المرتبات",
+    "payroll_payable_account": "صافي المرتبات المستحقة",
+    "payroll_tax_payable_account": "ضريبة كسب العمل المستحقة",
+    "employee_loan_receivable_account": "سلف الموظفين",
+    "opening_equity_account": "الرصيد الافتتاحي (حقوق ملكية)",
+    "cash_count_variance_account": "فروق جرد النقدية",
+    "stock_count_variance_account": "فروق جرد المخزون",
+    "project_cost_account": "تكاليف المشاريع",
+    "employee_custody_account": "عهد الموظفين",
+    "driver_custody_account": "عهد السائقين",
+    "owner_advance_account": "دفعات ومطالبات أصحاب العربيات",
+    "medical_revenue_account": "إيرادات الخدمات الطبية",
+    "unclassified_receipt_account": "القبض غير المصنّف",
+    "inter_branch_clearing_account": "جارٍ بين الفروع",
+    "work_in_progress_account": "أعمال تحت التنفيذ",
+    "delivered_not_invoiced_account": "بضاعة مسلّمة لم تُفوتر",
+    "retention_receivable_account": "محجوز ضمان مستخلصات — مدين",
+    "retention_payable_account": "محجوز ضمان مقاولي الباطن",
+    "wht_receivable_account": "ضريبة خصم منبع مدينة",
+    "retained_earnings_account": "أرباح مرحلة",
+    "services_revenue_account": "إيرادات الخدمات",
+    "purchased_services_account": "خدمات مشتراة",
+    "zakat_payable_account": "زكاة مستحقة",
+    "tax_settlement_difference_account": "فروقات تسوية ضريبية",
+    "contract_revenue_account": "إيرادات عقود المقاولات",
+    "zakat_expense_account": "مصروف الزكاة",
+    "employer_insurance_expense_account": "حصة صاحب العمل في التأمينات",
+    "employee_insurance_receivable_account": "مديونية تأمينات الموظف",
+    "medicine_writeoff_account": "شطب أدوية مصروفة",
+    "deferred_transport_cost_account": "تكلفة نقل مؤجلة",
     "withholding_tax_account": "الخصم من المنبع",
     "eos_provision_account": "مخصص نهاية الخدمة",
     "eos_provision_expense_account": "مصروف مخصص نهاية الخدمة",
@@ -913,6 +977,10 @@ def _control_account_or_create(company: Company, field: str, fallback_code: str)
     تُنشئ الحساب عند الحاجة قبل إضافة الربط، والرفض هنا يوقف إنشاء شركة على
     دليل قديم لم يعرف الحساب. الترحيل يبقى على `_control_account` الصارم:
     الربط غير الصالح مرفوض في الحالتين.
+
+    للحسابات التي لم تكن في كل الأدلة القياسية (6210/1156 مثلًا) وكانت
+    مواقعها القديمة تُنشئها عند الحاجة: الرفض هنا يوقف إنشاء الشركة وترحيل
+    المرتبات على دليل لا يحتويها، وهو أسوأ من إنشاء الحساب القياسي.
     """
     label = ACCOUNT_SETTING_LABELS.get(field, field)
     account = getattr(accounting_settings(company), field, None)
@@ -1047,6 +1115,271 @@ def unrealized_fx_gain_account(company: Company) -> ChartOfAccount:
 def unrealized_fx_loss_account(company: Company) -> ChartOfAccount:
     """خسائر فروق العملة غير المحققة: الربط إن وُجد، وإلا الكود 5720."""
     return _control_account(company, "unrealized_fx_loss_account", UNREALIZED_FX_LOSS_CODE)
+
+
+def payroll_expense_account(company: Company) -> ChartOfAccount:
+    """مصروف المرتبات: الربط إن وُجد، وإلا الكود القياسي 6200."""
+    return _control_account(company, "payroll_expense_account", PAYROLL_EXPENSE_CODE)
+
+
+def payroll_expense_account_for_seeding(company: Company) -> ChartOfAccount:
+    """مصروف المرتبات لمسار التجهيز: الربط إن وُجد، وإلا 6200 يُنشأ إن غاب."""
+    return _control_account_or_create(company, "payroll_expense_account", PAYROLL_EXPENSE_CODE)
+
+
+def payroll_payable_account_for_seeding(company: Company) -> ChartOfAccount:
+    """صافي المرتبات المستحقة لمسار التجهيز: الربط إن وُجد، وإلا 2200 يُنشأ."""
+    return _control_account_or_create(company, "payroll_payable_account", PAYROLL_PAYABLE_CODE)
+
+
+def payroll_tax_payable_account_for_seeding(company: Company) -> ChartOfAccount:
+    """ضريبة كسب العمل لمسار التجهيز: الربط إن وُجد، وإلا 2110 يُنشأ."""
+    return _control_account_or_create(company, "payroll_tax_payable_account", PAYROLL_TAX_PAYABLE_CODE)
+
+
+def employee_loan_receivable_account_for_seeding(company: Company) -> ChartOfAccount:
+    """سلف الموظفين لمسار التجهيز: الربط إن وُجد، وإلا 1150 يُنشأ."""
+    return _control_account_or_create(company, "employee_loan_receivable_account", EMPLOYEE_LOAN_CODE)
+
+
+def payroll_payable_account(company: Company) -> ChartOfAccount:
+    """صافي المرتبات المستحقة للموظفين: الربط إن وُجد، وإلا 2200.
+
+    الترحيل يقيّد الالتزام عليه، والسداد يقفل منه، وتسوية العهدة تحوّل
+    الزيادة إليه — كلهم من نفس الحساب وإلا بقي الالتزام مقسومًا.
+    """
+    return _control_account(company, "payroll_payable_account", PAYROLL_PAYABLE_CODE)
+
+
+def payroll_tax_payable_account(company: Company) -> ChartOfAccount:
+    """ضريبة كسب العمل المستحقة: الربط إن وُجد، وإلا الكود القياسي 2110."""
+    return _control_account(company, "payroll_tax_payable_account", PAYROLL_TAX_PAYABLE_CODE)
+
+
+def employee_loan_receivable_account(company: Company) -> ChartOfAccount:
+    """سلف الموظفين (أصل): الربط إن وُجد، وإلا الكود القياسي 1150."""
+    return _control_account(company, "employee_loan_receivable_account", EMPLOYEE_LOAN_CODE)
+
+
+def opening_equity_account(company: Company) -> ChartOfAccount:
+    """الرصيد الافتتاحي (حقوق ملكية): الربط إن وُجد، وإلا الكود القياسي 3100.
+
+    الطرف المقابل لكل رصيد افتتاحي لعميل أو مورّد أو خزينة. كود محفور
+    هنا يجعل الافتتاحي يقع على حساب في شجرة لا تعرفه، أو على حساب آخر
+    يحمل الرقم نفسه، فتظهر حقوق الملكية في غير موضعها.
+    """
+    return _control_account(company, "opening_equity_account", OPENING_EQUITY_CODE)
+
+
+def cash_count_variance_account(company: Company) -> ChartOfAccount:
+    """فروق جرد النقدية (عجز/زيادة): الربط إن وُجد، وإلا الكود 5790."""
+    return _control_account(company, "cash_count_variance_account", CASH_COUNT_VARIANCE_CODE)
+
+
+def stock_count_variance_account(company: Company) -> ChartOfAccount:
+    """فروق جرد/تلف المخزون: الربط إن وُجد، وإلا الكود 5200."""
+    return _control_account(company, "stock_count_variance_account", STOCK_COUNT_VARIANCE_CODE)
+
+
+def project_cost_account(company: Company) -> ChartOfAccount:
+    """تكاليف المشاريع: الربط إن وُجد، وإلا الكود القياسي 6300.
+
+    مصروف مباشر على مشروع مقاولات؛ ودفعة مقاول باطن بلا شهادة تفتح به
+    التكلفة، وعكسها يعكس الطرف نفسه.
+    """
+    return _control_account(company, "project_cost_account", PROJECT_COST_CODE)
+
+
+def employee_custody_account(company: Company) -> ChartOfAccount:
+    """عهد الموظفين: الربط إن وُجد، وإلا الكود 1160."""
+    return _control_account(company, "employee_custody_account", EMPLOYEE_CUSTODY_CODE)
+
+
+def driver_custody_account(company: Company) -> ChartOfAccount:
+    """عهد السائقين: الربط إن وُجد، وإلا الكود 1170."""
+    return _control_account(company, "driver_custody_account", DRIVER_CUSTODY_CODE)
+
+
+def owner_advance_account(company: Company) -> ChartOfAccount:
+    """دفعات ومطالبات أصحاب العربيات: الربط إن وُجد، وإلا الكود 1180."""
+    return _control_account(company, "owner_advance_account", OWNER_ADVANCE_CODE)
+
+
+def medical_revenue_account(company: Company) -> ChartOfAccount:
+    """إيراد الخدمات الطبية: الربط إن وُجد، وإلا الكود القياسي 4310."""
+    return _control_account(company, "medical_revenue_account", MEDICAL_REVENUE_CODE)
+
+
+def expired_package_revenue_account(company: Company) -> ChartOfAccount:
+    """إيراد الباقات المنتهية: الربط إن وُجد، وإلا 4315 من الدليل أو إنشاؤه.
+
+    بند مستقل في قائمة الدخل، لا يُخلط بإيراد الخدمة العادي. وهذا الحساب
+    **ليس** في دليل كل بلد: يُنشأ عند أول باقة تنتهي في شركة طبية، ولهذا
+    يبقى الإنشاء مسموحًا له وحده (حساب معروف في ``_KNOWN_ACCOUNTS``) بدل
+    رفض الاعتراف بمتبقي باقة على شركة دليلها لا يعرفه.
+    """
+    row = accounting_settings(company)
+    account = getattr(row, "expired_package_revenue_account", None)
+    if account is not None:
+        if account.company_id != company.pk:
+            raise ValueError("حساب «إيرادات باقات منتهية» مربوط بحساب يتبع شركة أخرى — صحّح الربط.")
+        if not account.is_active:
+            raise ValueError(f"حساب «إيرادات باقات منتهية» المربوط ({account.code}) غير نشط — فعّله أو اربط آخر.")
+        return account
+    return get_or_create_account(company, EXPIRED_PACKAGE_REVENUE_CODE)
+
+
+def unclassified_receipt_account(company: Company) -> ChartOfAccount:
+    """القبض غير المصنّف: الربط إن وُجد، وإلا الكود القياسي 2190.
+
+    التزام حتى يُصنَّف القبض — لا أصل، وإلا ظهرت أصول سالبة.
+    """
+    return _control_account(company, "unclassified_receipt_account", UNCLASSIFIED_RECEIPT_CODE)
+
+
+def unclassified_receipt_account_for_seeding(company: Company) -> ChartOfAccount:
+    """القبض غير المصنّف لمسار الترحيل: الربط إن وُجد، وإلا 2190 يُنشأ إن غاب.
+
+    2190 ليس في دليل كل بلد، ومساره القديم كان يُنشئه عند أول قبض غير مصنّف
+    (اختبار `test_receipt_creates_2190_on_a_company_chart_without_it` يحمي
+    ذلك). قراءة الربط تبقى صارمة في `unclassified_receipt_account`.
+    """
+    return _control_account_or_create(company, "unclassified_receipt_account", UNCLASSIFIED_RECEIPT_CODE)
+
+
+def inter_branch_clearing_account(company: Company) -> ChartOfAccount:
+    """جارٍ بين الفروع: الربط إن وُجد، وإلا 1900 من الدليل أو إنشاؤه.
+
+    الطرف المقابل لنقل المخزون/الأصل بين فرعين: على مستوى الشركة صفر،
+    وعلى مستوى كل فرع ميزانيته متوازنة. وهذا الحساب **ليس** في دليل كل
+    بلد (يُنشأ عند أول تحويل بين فرعين)، فيبقى الإنشاء مسموحًا له وحده
+    بدل رفض تحويل مشروع على شركة دليلها لا يعرفه.
+    """
+    row = accounting_settings(company)
+    account = getattr(row, "inter_branch_clearing_account", None)
+    if account is not None:
+        if account.company_id != company.pk:
+            raise ValueError("حساب «جارٍ بين الفروع» مربوط بحساب يتبع شركة أخرى — صحّح الربط.")
+        if not account.is_active:
+            raise ValueError(f"حساب «جارٍ بين الفروع» المربوط ({account.code}) غير نشط — فعّله أو اربط آخر.")
+        return account
+    return get_or_create_account(company, INTER_BRANCH_CLEARING_CODE)
+
+
+def work_in_progress_account(company: Company) -> ChartOfAccount:
+    """أعمال تحت التنفيذ: الربط إن وُجد، وإلا الكود القياسي 1240."""
+    return _control_account(company, "work_in_progress_account", WIP_CODE)
+
+
+def delivered_not_invoiced_account(company: Company) -> ChartOfAccount:
+    """بضاعة مسلّمة لم تُفوتر: الربط إن وُجد، وإلا الكود القياسي 1210."""
+    return _control_account(company, "delivered_not_invoiced_account", DELIVERED_NOT_INVOICED_CODE)
+
+
+def retention_receivable_account(company: Company) -> ChartOfAccount:
+    """محجوز ضمان مستخلصات (مدين): الربط إن وُجد، وإلا الكود 1310."""
+    return _control_account(company, "retention_receivable_account", RETENTION_RECEIVABLE_CODE)
+
+
+def retention_payable_account(company: Company) -> ChartOfAccount:
+    """محجوز ضمان مقاولي الباطن (التزام): الربط إن وُجد، وإلا الكود 2300."""
+    return _control_account(company, "retention_payable_account", RETENTION_PAYABLE_CODE)
+
+
+def wht_receivable_account(company: Company) -> ChartOfAccount:
+    """ضريبة خصم منبع مدينة: الربط إن وُجد، وإلا الكود القياسي 1140"""
+    return _control_account(company, "wht_receivable_account", WHT_RECEIVABLE_CODE)
+
+
+def retained_earnings_account(company: Company) -> ChartOfAccount:
+    """أرباح مرحلة: الربط إن وُجد، وإلا الكود القياسي 3200"""
+    return _control_account(company, "retained_earnings_account", RETAINED_EARNINGS_CODE)
+
+
+def services_revenue_account(company: Company) -> ChartOfAccount:
+    """إيرادات الخدمات: الربط إن وُجد، وإلا الكود القياسي 4100"""
+    return _control_account(company, "services_revenue_account", SERVICES_REVENUE_CODE)
+
+
+def purchased_services_account(company: Company) -> ChartOfAccount:
+    """خدمات مشتراة: الربط إن وُجد، وإلا الكود القياسي 5300"""
+    return _control_account(company, "purchased_services_account", PURCHASED_SERVICES_CODE)
+
+
+def zakat_payable_account(company: Company) -> ChartOfAccount:
+    """زكاة مستحقة: الربط إن وُجد، وإلا الكود القياسي 2220 **يُنشأ إن غاب**.
+
+    2220 ليس في دليل أي حزمة بلد (الحزم فيها 2200/2210/2110)، وهو في
+    `DEFAULT_CHART` و`_KNOWN_ACCOUNTS`، ومساره القديم كان
+    `get_or_create_account` — فالرفض هنا يوقف اعتماد إقرار الزكاة وسداده
+    على كل شركة حزمة بلدها لا تحمله. الإنشاء هو نفس سلوك توأمه 6220.
+    """
+    return _control_account_or_create(company, "zakat_payable_account", ZAKAT_PAYABLE_CODE)
+
+
+def tax_settlement_difference_account(company: Company) -> ChartOfAccount:
+    """فروقات تسوية ضريبية: الربط إن وُجد، وإلا 5990 من الدليل أو إنشاؤه.
+
+    يُستخدم للفرق اليدوي في إقرار الضريبة بدل أن يبقى بقيةً دائمة في 2100.
+    وهذا الحساب ليس في دليل كل بلد (يُنشأ عند أول إقرار فيه فرق)، فيبقى
+    الإنشاء مسموحًا له وحده بدل رفض الإقرار.
+    """
+    row = accounting_settings(company)
+    account = getattr(row, "tax_settlement_difference_account", None)
+    if account is not None:
+        if account.company_id != company.pk:
+            raise ValueError("حساب «فروقات تسوية ضريبية» مربوط بحساب يتبع شركة أخرى — صحّح الربط.")
+        if not account.is_active:
+            raise ValueError(f"حساب «فروقات تسوية ضريبية» المربوط ({account.code}) غير نشط — فعّله أو اربط آخر.")
+        return account
+    return get_or_create_account(company, TAX_SETTLEMENT_DIFFERENCE_CODE)
+
+
+def contract_revenue_account(company: Company) -> ChartOfAccount:
+    """إيرادات عقود المقاولات: الربط إن وُجد، وإلا الكود القياسي 4300."""
+    return _control_account_or_create(company, "contract_revenue_account", CONTRACT_REVENUE_CODE)
+
+
+def zakat_expense_account(company: Company) -> ChartOfAccount:
+    """مصروف الزكاة: الربط إن وُجد، وإلا الكود القياسي 6220."""
+    return _control_account_or_create(company, "zakat_expense_account", ZAKAT_EXPENSE_CODE)
+
+
+def employer_insurance_expense_account(company: Company) -> ChartOfAccount:
+    """حصة صاحب العمل في التأمينات: الربط إن وُجد، وإلا الكود القياسي 6210."""
+    return _control_account_or_create(company, "employer_insurance_expense_account", EMPLOYER_INSURANCE_EXPENSE_CODE)
+
+
+def employee_insurance_receivable_account(company: Company) -> ChartOfAccount:
+    """مديونية تأمينات الموظف: الربط إن وُجد، وإلا الكود القياسي 1156."""
+    return _control_account_or_create(
+        company, "employee_insurance_receivable_account", EMPLOYEE_INSURANCE_RECEIVABLE_CODE
+    )
+
+
+def medicine_writeoff_account(company: Company) -> ChartOfAccount:
+    """شطب أدوية مصروفة: الربط إن وُجد، وإلا الكود القياسي 5700."""
+    return _control_account_or_create(company, "medicine_writeoff_account", MEDICINE_WRITEOFF_CODE)
+
+
+def deferred_transport_cost_account(company: Company) -> ChartOfAccount:
+    """تكلفة نقل مؤجلة: الربط إن وُجد، وإلا الكود القياسي 1220."""
+    return _control_account_or_create(company, "deferred_transport_cost_account", DEFERRED_TRANSPORT_COST_CODE)
+
+
+def bank_income_account(company: Company) -> ChartOfAccount:
+    """إيرادات وفروق بنكية / إيراد آخر: الربط إن وُجد، وإلا الكود 4200."""
+    return _control_account(company, "bank_income_account", BANK_INCOME_CODE)
+
+
+def owner_insurance_account(company: Company) -> ChartOfAccount:
+    """تأمين أصحاب العربيات المحتجَز: الربط إن وُجد، وإلا الكود 2320."""
+    return _control_account(company, "owner_insurance_account", OWNER_INSURANCE_CODE)
+
+
+def owner_savings_account(company: Company) -> ChartOfAccount:
+    """ادخار أصحاب العربيات المحتجَز: الربط إن وُجد، وإلا الكود 2321."""
+    return _control_account(company, "owner_savings_account", OWNER_SAVINGS_CODE)
 
 
 def transport_cost_account(company: Company) -> ChartOfAccount:

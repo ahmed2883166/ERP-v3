@@ -612,6 +612,65 @@ class StockCostLayer(models.Model):
         return f"{self.product.name} @ {self.branch.name}: {self.quantity} × {self.unit_cost}"
 
 
+class StockLayerConsumption(models.Model):
+    """سطر صرف من طبقة تكلفة: أنهي طبقة استُهلكت، وبكام، وبأي تكلفة.
+
+    تفصيل الطبقات موجود أصلًا كنص JSON على بند المستند، لكن السؤال الذي
+    يفرّق الربح الحقيقي عن التقدير — «مين صرف من طبقات الشحنة دي وبكام» —
+    لا يُسأل SQL على JSON في كل فاتورة. السطر هنا يُكتب في نقطة واحدة
+    (``retail.costing._log_movement``) وقت أي حركة صرف، فيبقى السجل
+    مفهرسًا وقابلًا للجمع بالقرش.
+    """
+
+    company = models.ForeignKey(
+        "core.Company",
+        on_delete=models.CASCADE,
+        verbose_name="الشركة",
+        related_name="layer_consumptions",
+    )
+    branch = models.ForeignKey(
+        "core.Branch",
+        on_delete=models.CASCADE,
+        verbose_name="الفرع",
+        related_name="layer_consumptions",
+    )
+    # الحركة التي نتجت عن الصرف. SET_NULL لا CASCADE: سطر الصرف شاهد على
+    # تكلفة خرجت فعلًا، وحذف حركة (تصحيح إداري) لا يجوز أن يمحو الأثر.
+    movement = models.ForeignKey(
+        "StockMovement",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="حركة المخزون",
+        related_name="layer_consumptions",
+    )
+    layer = models.ForeignKey(
+        StockCostLayer,
+        on_delete=models.CASCADE,
+        verbose_name="طبقة التكلفة",
+        related_name="consumptions",
+    )
+    quantity = models.DecimalField("الكمية المصروفة", max_digits=14, decimal_places=3)
+    unit_cost = models.DecimalField("تكلفة الوحدة", max_digits=14, decimal_places=4)
+    # المستند الذي سبّب الصرف (فاتورة بيع، إذن تسليم، تحويل، صرف مشروع…)
+    # بنفس نوعه ورقمه كما في سجل الحركة — منه يُقرأ إيراد السطر.
+    source_type = models.CharField("نوع المصدر", max_length=64, blank=True)
+    source_id = models.CharField("رقم المصدر", max_length=64, blank=True)
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "صرف من طبقة تكلفة"
+        verbose_name_plural = "صرف من طبقات التكلفة"
+        ordering = ["id"]
+        indexes = [
+            models.Index(fields=["layer"], name="layer_consumption_layer_idx"),
+            models.Index(fields=["source_type", "source_id"], name="layer_consumption_source_idx"),
+        ]
+
+    def __str__(self):
+        return f"{self.layer_id}: {self.quantity} × {self.unit_cost}"
+
+
 class StockMovement(models.Model):
     """سجل حركة مخزون — كل تغيير في الكمية والتكلفة يُسجَّل هنا (جرد مستمر)."""
 

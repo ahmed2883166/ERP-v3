@@ -8,7 +8,8 @@ from decimal import ROUND_HALF_UP, Decimal
 
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import transaction
-from django.db.models import Q
+from django.db.models import F, Q, Sum
+from django.db.models.fields import DecimalField
 from django.utils import timezone
 
 from accounting.services import (
@@ -410,8 +411,12 @@ def receive_shipment(
                 from retail.tracking import create_serials
 
                 numbers = [str(number).strip() for number in (line.serial_numbers or []) if str(number).strip()]
-                # استلام جزئي لبند سيريالي: أول `take` سيريال بالترتيب.
-                numbers = numbers[: int(take)]
+                # استلام جزئي متتابع لبند سيريالي: تُستلم السيريالات من حيث
+                # انتهى الاستلام السابق، لا من أول القائمة في كل مرة. القطع
+                # من أولها كان يعيد نفس السيريالات في الاستلام الثاني فتُرفض
+                # كمكررة، ويبقى باقي الشحنة بلا استلام — فجوة في التتبع.
+                already_received = int(line.received_quantity or 0)
+                numbers = numbers[already_received : already_received + int(take)]
                 create_serials(
                     company=shipment.company,
                     branch=shipment.branch,
@@ -1234,6 +1239,97 @@ def create_invoice_from_shipment(
     return invoice
 
 
+def stock_sales_from_shipment(shipment: Shipment, *, as_of=None) -> dict:
+    """بيع عادي (فاتورة بيع ليست من مستندات الشحنة) اتصرف من طبقاتها.
+
+    التقرير كان يقرأ الإيراد والتكلفة من مستندات الشحنة وحدها: فاتورة بيع
+    عادية من مخزون الشحنة كانت تظهر في الكمية المباعة (من حركة المخزون)
+    بلا إيراد ولا تكلفة — الشحنة تقرأ ربحًا أعلى من الدفتر، أو ربحًا صفريًا
+    على بضاعة بيعت فعلًا.
+
+    التكلفة هنا **بالقرش من السجل** لا بتقدير: كل صرف يسجّل سطرًا في
+    ``StockLayerConsumption`` بالطبقة والكمية وتكلفة الوحدة وقت الصرف،
+    فتُجمع سطور الشحنة نفسها. الإيراد نصيب السطر من إيراد فاتورته:
+    إيراد الوحدة الصافي × الكمية التي خرجت من هذه الشحنة (سطر فاتورة سحب
+    من شحنتين ينقسم بعدد الوحدات، والتكلفة تبقى بالقرش لكل شحنة).
+
+    المرتجع يُخصم من نفس الفاتورة بندًا بندًا (إيراد المرتجع الصافي وتكلفته
+    المسجَّلة ``cogs_amount``) كما في مسار مستندات الشحنة.
+    """
+    from retail.models import StockLayerConsumption
+
+    own_invoice_numbers = list(shipment.sales.values_list("invoice__number", flat=True))
+    amount_field = DecimalField(max_digits=20, decimal_places=6)
+    rows = (
+        StockLayerConsumption.objects.filter(
+            company=shipment.company,
+            layer__source_type="foreigntrade_shipment",
+            layer__source_id=str(shipment.pk),
+            source_type="sales_invoice",
+        )
+        .exclude(source_id__in=own_invoice_numbers)
+        .values("source_id", "layer__product_id")
+        .annotate(
+            consumed_qty=Sum("quantity"), consumed_cost=Sum(F("quantity") * F("unit_cost"), output_field=amount_field)
+        )
+    )
+
+    revenue = Decimal("0")
+    cogs = Decimal("0")
+    returns_total = Decimal("0")
+    returned_cogs = Decimal("0")
+    quantity_total = Decimal("0")
+    invoices: dict = {}
+    for row in rows:
+        number = row["source_id"]
+        product_id = row["layer__product_id"]
+        invoice = invoices.get(number)
+        if invoice is None:
+            invoice = (
+                SalesInvoice.objects.filter(company=shipment.company, number=number)
+                .prefetch_related("lines", "returns__lines")
+                .first()
+            )
+            invoices[number] = invoice if invoice is not None else False
+        if not invoice:
+            continue
+        if invoice.status != SalesInvoice.Status.POSTED:
+            continue
+        if as_of is not None and invoice.invoice_date > as_of:
+            continue
+        line = next((item for item in invoice.lines.all() if item.product_id == product_id), None)
+        if line is None or not line.quantity:
+            continue
+        quantity = min(Decimal(str(row["consumed_qty"] or 0)), line.quantity)
+        if quantity <= 0:
+            continue
+        unit_revenue = money(line.line_total) / line.quantity
+        revenue += money(unit_revenue * quantity)
+        cogs += money(row["consumed_cost"] or 0)
+        quantity_total += quantity
+        for ret in invoice.returns.all():
+            if ret.status != SalesReturn.Status.POSTED:
+                continue
+            if not journal_entry_is_effective(ret.journal_entry):
+                continue
+            if as_of is not None and ret.return_date > as_of:
+                continue
+            for return_line in ret.lines.all():
+                if return_line.product_id != product_id:
+                    continue
+                returns_total += money(return_line.line_total)
+                returned_cogs += money(return_line.cogs_amount)
+
+    return {
+        "revenue": money(revenue - returns_total),
+        "cogs": money(cogs - returned_cogs),
+        "returns": money(returns_total),
+        "returned_cogs": money(returned_cogs),
+        "quantity": quantity_total,
+        "invoices": len([invoice for invoice in invoices.values() if invoice]),
+    }
+
+
 def shipment_profitability(shipment: Shipment, *, as_of=None) -> dict:
     """ربحية شحنة: إيراد الفواتير المرحّلة صافي الخصم والمرتجعات − تكلفة المباع.
 
@@ -1348,6 +1444,12 @@ def shipment_profitability(shipment: Shipment, *, as_of=None) -> dict:
     for cost in shipment.costs.all():
         costs_by_kind[cost.kind] = costs_by_kind.get(cost.kind, Decimal("0")) + cost.amount
     declaration = getattr(shipment, "customs_declaration", None)
+    # بيع عادي من مخزون الشحنة: إيراد وتكلفة من سجل صرف الطبقات، منسوبين
+    # للشحنة نفسها — بدونهما كانت الشحنة تقرأ ربحًا على بضاعة خرجت بفواتير
+    # ليست من مستنداتها.
+    stock_sales = stock_sales_from_shipment(shipment, as_of=as_of)
+    total_revenue = money(revenue + stock_sales["revenue"])
+    total_cogs = money(cogs + stock_sales["cogs"])
     return {
         "shipment": shipment.pk,
         "number": shipment.display_number,
@@ -1357,10 +1459,17 @@ def shipment_profitability(shipment: Shipment, *, as_of=None) -> dict:
         "costs_by_kind": {kind: str(money(amount)) for kind, amount in costs_by_kind.items()},
         "customs_duty": str(shipment.customs_duty),
         "landed_total": str(shipment.landed_total),
-        "revenue": str(money(revenue)),
+        "revenue": str(total_revenue),
         "returns": str(money(returns_total)),
-        "cogs": str(cogs),
-        "gross_profit": str(money(revenue - cogs)),
+        "cogs": str(total_cogs),
+        "gross_profit": str(money(total_revenue - total_cogs)),
+        "document_revenue": str(money(revenue)),
+        "document_cogs": str(cogs),
+        "stock_sales_revenue": str(stock_sales["revenue"]),
+        "stock_sales_cogs": str(stock_sales["cogs"]),
+        "stock_sales_returns": str(stock_sales["returns"]),
+        "stock_sales_quantity": str(stock_sales["quantity"]),
+        "stock_sales_invoices": stock_sales["invoices"],
         "posted_invoices": len(posted),
         "draft_invoices": len(sales) - len(posted),
         "sold_quantity": str(sold_quantity),
@@ -1370,6 +1479,9 @@ def shipment_profitability(shipment: Shipment, *, as_of=None) -> dict:
         "as_of": str(as_of) if as_of is not None else None,
         "cogs_snapshot_difference": str(money(current_cogs_gross - snapshot_cogs_gross)),
         "cost_basis_ar": (
+            "الإيراد والتكلفة = مستندات الشحنة + البيع العادي من طبقاتها "
+            "(stock_sales_*)؛ تكلفة البيع العادي من سجل صرف الطبقات بالقرش، "
+            "وإيراده نصيب الوحدة من فاتورته. "
             "تكلفة المباع لقطة التكلفة الواقعة وقت البيع؛ "
             "cogs_snapshot_difference هو فرقها عن الواقعة الحالية لنفس الكمية. "
             "قيمة البضاعة وبنود التكلفة والواقعة أرقام حالية (بنود التكلفة بلا تاريخ)، "

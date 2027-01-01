@@ -53,13 +53,18 @@ from accounting.models import ChartOfAccount, JournalEntry
 from accounting.services import (
     accounting_settings,
     accrued_expense_account,
+    bank_income_account,
     branch_line_q,
     customer_control_account,
+    driver_custody_account,
+    deferred_transport_cost_account,
     effective_journal_lines,
     first_open_entry_date,
-    get_or_create_account,
     journal_entry_is_effective,
     linked_account,
+    owner_advance_account,
+    owner_insurance_account,
+    owner_savings_account,
     period_open_for,
     post_journal,
     reverse_journal,
@@ -745,7 +750,7 @@ def recognize_waybill_costs_for_invoice(invoice, *, actor=None):
             description=f"إثبات تكلفة نقل بوليصة {waybill.number} عند فوترة {waybill.shipper.name}",
             lines=[
                 {"account": transport_cost_account(waybill.company), "debit": deferred},
-                {"account": get_or_create_account(waybill.company, "1220"), "credit": deferred},
+                {"account": deferred_transport_cost_account(waybill.company), "credit": deferred},
             ],
             source_type="waybill_cost_recognition",
             source_id=str(waybill.pk),
@@ -1776,14 +1781,18 @@ def post_legacy_savings_reclassification(company, *, row, actor=None, entry_date
             f"المبلغ في صف المعاينة ({amount}) أكبر من المتبقي الآن ({remaining}) — "
             "أعد فتح المعاينة وارحّل المبلغ المعروض."
         )
-    debit_code, credit_code = ("2320", "2321") if direction == "to_savings" else ("2321", "2320")
+    debit_account, credit_account = (
+        (owner_insurance_account(company), owner_savings_account(company))
+        if direction == "to_savings"
+        else (owner_savings_account(company), owner_insurance_account(company))
+    )
     entry = post_journal(
         company=company,
         entry_date=entry_date or clock_today(),
         description=f"إعادة تصنيف ادخار قديم — {owner.name}",
         lines=[
-            {"account": get_or_create_account(company, debit_code), "debit": amount},
-            {"account": get_or_create_account(company, credit_code), "credit": amount},
+            {"account": debit_account, "debit": amount},
+            {"account": credit_account, "credit": amount},
         ],
         source_type="legacy_savings_reclass",
         source_id=str(owner.pk),
@@ -1838,7 +1847,7 @@ def _claim_destination_account(company, claim):
     # ٢١٢٠)؛ وتعويض لنا: إيراد آخر ٤٢٠٠ (حساب داخلي بلا ربط).
     if claim.destination == OwnerClaim.Destination.SHIPPER:
         return accrued_expense_account(company)
-    return get_or_create_account(company, "4200")
+    return bank_income_account(company)
 
 
 @transaction.atomic
@@ -1876,7 +1885,7 @@ def approve_claim(claim_id, *, company, actor=None):
                 entry_date=claim.claim_date,
                 description=f"خصم مطالبة من تأمين صاحب العربية {claim.owner.name}: {claim.reason}",
                 lines=[
-                    {"account": get_or_create_account(claim.company, "2320"), "debit": applied},
+                    {"account": owner_insurance_account(claim.company), "debit": applied},
                     {"account": _claim_destination_account(claim.company, claim), "credit": applied},
                 ],
                 source_type="owner_claim_insurance",
@@ -2301,7 +2310,7 @@ def _settle_owner_claim_atomic(
         if settlement.write_off > 0:
             lines.append(
                 {
-                    "account": get_or_create_account(company, "4200"),
+                    "account": bank_income_account(company),
                     "debit": Decimal("0"),
                     "credit": settlement.write_off,
                 }
@@ -2344,7 +2353,7 @@ def _settle_owner_claim_atomic(
                 lines=[
                     {"account": liability, "debit": settlement.write_off, "credit": Decimal("0")},
                     {
-                        "account": get_or_create_account(company, "4200"),
+                        "account": bank_income_account(company),
                         "debit": Decimal("0"),
                         "credit": settlement.write_off,
                     },
@@ -2482,7 +2491,7 @@ def issue_driver_custody(
         transaction_date=custody.custody_date,
         description=f"عهدة سائق {driver.name} — صاحب العربية {owner.name}"
         + (f" — بوليصة {waybill.number}" if waybill else ""),
-        counterpart_account=get_or_create_account(company, "1170"),
+        counterpart_account=driver_custody_account(company),
         created_by=actor,
     )
     custody.save(update_fields=["treasury_transaction", "updated_at"])
@@ -2592,7 +2601,7 @@ def _post_owner_advance_atomic(advance_id, *, company, actor=None, checked_amoun
         amount=advance.amount,
         transaction_date=advance.advance_date,
         description=f"دفعة مقدمة لصاحب العربية {advance.owner.name}",
-        counterpart_account=get_or_create_account(company, "1180"),
+        counterpart_account=owner_advance_account(company),
         created_by=actor,
     )
     advance.status = OwnerAdvance.Status.OPEN
@@ -2971,13 +2980,13 @@ def create_owner_settlement(
             claim_account = (
                 accrued_expense_account(company)
                 if destination == OwnerClaim.Destination.SHIPPER
-                else get_or_create_account(company, "4200")
+                else bank_income_account(company)
             )
             journal_lines.append({"account": claim_account, "credit": amount})
         if custody_total > 0:
-            journal_lines.append({"account": get_or_create_account(company, "1170"), "credit": custody_total})
+            journal_lines.append({"account": driver_custody_account(company), "credit": custody_total})
         if advances_total > 0:
-            journal_lines.append({"account": get_or_create_account(company, "1180"), "credit": advances_total})
+            journal_lines.append({"account": owner_advance_account(company), "credit": advances_total})
         settlement.journal_entry = post_journal(
             company=company,
             entry_date=settlement_date,
@@ -3088,7 +3097,7 @@ def create_custody_advance_refund(
         if amount > remaining:
             raise ValueError(f"مبلغ الرد ({amount}) يتجاوز المتبقي من العهدة ({remaining}).")
         branch = custody.branch
-        account_code = "1170"
+        custody_account = driver_custody_account(company)
         label = f"رد عهدة السائق {custody.driver.name}"
         document = custody
     elif kind == CustodyAdvanceRefund.Kind.ADVANCE:
@@ -3105,7 +3114,7 @@ def create_custody_advance_refund(
         if amount > remaining:
             raise ValueError(f"مبلغ الرد ({amount}) يتجاوز المتبقي من الدفعة المقدمة ({remaining}).")
         branch = advance.branch
-        account_code = "1180"
+        custody_account = owner_advance_account(company)
         label = f"رد دفعة مقدمة لصاحب العربية {advance.owner.name}"
         document = advance
     else:
@@ -3131,7 +3140,7 @@ def create_custody_advance_refund(
         amount=amount,
         transaction_date=refund_date,
         description=label[:255],
-        counterpart_account=get_or_create_account(company, account_code),
+        counterpart_account=custody_account,
         created_by=actor,
         branch=branch,
     )
@@ -3393,8 +3402,10 @@ def _post_insurance_release_atomic(release_id, *, company, actor=None, checked_a
         amount=release.amount,
         transaction_date=release.release_date,
         description=f"صرف تأمين/ادخار صاحب العربية {release.owner.name}",
-        counterpart_account=get_or_create_account(
-            company, "2320" if release.kind == InsuranceRelease.Kind.INSURANCE else "2321"
+        counterpart_account=(
+            owner_insurance_account(company)
+            if release.kind == InsuranceRelease.Kind.INSURANCE
+            else owner_savings_account(company)
         ),
         created_by=actor,
     )
@@ -4362,7 +4373,7 @@ def shipper_collections_report(company, *, branch=None, date_from=None, date_to=
             entry__in=JournalEntry.objects.filter(
                 pk__in=[s.write_off_journal_entry_id for s in settlements.values() if s.write_off_journal_entry_id]
             ),
-            account__code="4200",
+            account=bank_income_account(company),
         )
         write_off_reference = sum((line.credit - line.debit for line in write_off_lines), Decimal("0"))
 

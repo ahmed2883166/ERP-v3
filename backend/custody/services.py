@@ -26,7 +26,7 @@ from accounting.models import ChartOfAccount, JournalEntry
 from cost_centers.services import assert_expense_cost_center
 from accounting.services import (
     accounting_settings,
-    get_or_create_account,
+    payroll_payable_account,
     post_journal,
     resolve_tree_account,
     reverse_journal,
@@ -392,7 +392,7 @@ def settle_custody(
         if payable > 0:
             journal_lines.append(
                 {
-                    "account": get_or_create_account(locked.company, "2200"),
+                    "account": payroll_payable_account(locked.company),
                     "debit": ZERO,
                     "credit": payable,
                     "description": f"مستحق للموظف {locked.employee.full_name_ar} — مصروفات موثقة زادت عن العهدة",
@@ -622,7 +622,6 @@ def reverse_issue(custody_id, *, actor=None, reversal_date=None, branch=None) ->
 
 
 # -------------------------------------------------- مستحق الموظف وسداده (M-041)
-PAYROLL_PAYABLE_CODE = "2200"
 # وسم قيد سداد مستحق الموظف: به يُربط السداد بالتسوية (source_id = رقم
 # التسوية) ويُحسب المدفوع والمتبقي بلا عمود جديد على المستند.
 PAYABLE_PAYMENT_SOURCE = "custody_payable_payment"
@@ -648,9 +647,9 @@ def _payable_paid_amount(settlement) -> Decimal:
     )
     if not entry_ids:
         return ZERO
-    totals = JournalLine.objects.filter(entry_id__in=entry_ids, account__code=PAYROLL_PAYABLE_CODE).aggregate(
-        debit=Sum("debit"), credit=Sum("credit")
-    )
+    totals = JournalLine.objects.filter(
+        entry_id__in=entry_ids, account=payroll_payable_account(settlement.company)
+    ).aggregate(debit=Sum("debit"), credit=Sum("credit"))
     return _money((totals["debit"] or ZERO) - (totals["credit"] or ZERO))
 
 
@@ -725,7 +724,7 @@ def pay_employee_payable(
         description=(
             f"سداد مستحق الموظف {employee.full_name_ar} من تسوية عهدة بتاريخ {fmt_date_ar(settlement.settlement_date)}"
         ),
-        counterpart_account=get_or_create_account(settlement.company, PAYROLL_PAYABLE_CODE),
+        counterpart_account=payroll_payable_account(settlement.company),
         created_by=created_by,
         journal_source_type=PAYABLE_PAYMENT_SOURCE,
         journal_source_id=str(settlement.pk),

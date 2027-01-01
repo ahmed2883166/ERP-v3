@@ -60,6 +60,7 @@ class RegistryCoverageTests(SimpleTestCase):
             ("cheques.ChequeAllocation", "invoice_id"),
             ("notifications.EmailLog", "related_id"),
             ("retail.StockCostLayer", "source_id"),
+            ("retail.StockLayerConsumption", "source_id"),
             ("retail.StockMovement", "source_id"),
         }
         found = set()

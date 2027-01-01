@@ -16,13 +16,18 @@ from accounting.services import (
     _check_period_open,
     account_in_tree,
     customer_advance_account,
+    contract_revenue_account,
     customer_control_account,
     get_or_create_account,
     input_vat_account,
     linked_account,
     post_journal,
+    project_cost_account,
+    retention_payable_account,
+    retention_receivable_account,
     reverse_journal,
     supplier_control_account,
+    wht_receivable_account,
 )
 from audit.decorators import audited
 from audit.services import log_action
@@ -215,15 +220,15 @@ def _accounts(company):
     """
     return {
         "receivable": customer_control_account(company),
-        "retention_receivable": get_or_create_account(company, "1310"),
+        "retention_receivable": retention_receivable_account(company),
         "payable": supplier_control_account(company),
-        "retention_payable": get_or_create_account(company, "2300"),
-        "revenue": get_or_create_account(company, "4300"),
-        "project_cost": get_or_create_account(company, "6300"),
+        "retention_payable": retention_payable_account(company),
+        "revenue": contract_revenue_account(company),
+        "project_cost": project_cost_account(company),
         "tax": input_vat_account(company),
         # دفعات العملاء المقدمة: تُقبض على 2140 وتُسترد داخل قيد المستخلص.
         "advance": customer_advance_account(company),
-        "wht_receivable": get_or_create_account(company, "1140"),
+        "wht_receivable": wht_receivable_account(company),
     }
 
 
@@ -935,8 +940,8 @@ def create_subcontractor_payment(
         outstanding = subcontractor_outstanding(company, locked_contract)
         if certified > outstanding:
             raise ValueError(f"المبلغ المعتمَد ({certified}) يتجاوز المستحق للعقد ({outstanding}).")
-        counterpart = get_or_create_account(company, "6300")
-        retention_debit = get_or_create_account(company, "6300")
+        counterpart = project_cost_account(company)
+        retention_debit = project_cost_account(company)
     assert_posting_date_order(
         company,
         SubcontractorPayment,
@@ -1199,7 +1204,9 @@ def reverse_subcontractor_payment(payment_id, *, company, actor=None, branch_sco
     _assert_payment_retention_can_be_reversed(payment)
     # دفعة مرتبطة بشهادة سدّدت ذمة (2000)؛ دفعة بلا شهادة اعترفت
     # بتكلفة (6300) — العكس يعكس الطرف نفسه.
-    counterpart_code = supplier_control_account(payment.company).code if payment.certificate_id else "6300"
+    counterpart = (
+        supplier_control_account(payment.company) if payment.certificate_id else project_cost_account(payment.company)
+    )
     counter = post_treasury_transaction(
         company=payment.company,
         treasury_account=payment.treasury_account,
@@ -1207,7 +1214,7 @@ def reverse_subcontractor_payment(payment_id, *, company, actor=None, branch_sco
         amount=payment.amount,
         transaction_date=reversal_date,
         description=f"عكس دفعة مقاول باطن {document_label(payment)} بتاريخ {fmt_date_ar(reversal_date)}",
-        counterpart_account=get_or_create_account(payment.company, counterpart_code),
+        counterpart_account=counterpart,
         created_by=actor,
         # نفس فرع المستند الأصلي: قيد عكس بلا فرع يجعل تقارير الفرع
         # تختلف عن الشركة رغم توازنها.
@@ -1226,7 +1233,7 @@ def reverse_subcontractor_payment(payment_id, *, company, actor=None, branch_sco
                     "credit": Decimal("0"),
                 },
                 {
-                    "account": get_or_create_account(payment.company, counterpart_code),
+                    "account": counterpart,
                     "debit": Decimal("0"),
                     "credit": payment.retention_held,
                 },
@@ -3019,14 +3026,13 @@ def create_direct_expense(
     # والوراثة: مركز المشروع إن لم يختر المستخدم مركزًا.
     if cost_center is None:
         cost_center = getattr(project, "cost_center", None)
-    existing_account = ChartOfAccount.objects.filter(company=company, code="6300").first()
     assert_expense_cost_center(
         company,
-        existing_account if existing_account is not None else "6300",
+        project_cost_account(company),
         cost_center,
         label="المصروف المباشر",
     )
-    expense_account = get_or_create_account(company, "6300")
+    expense_account = project_cost_account(company)
     # مركز التكلفة يُحفظ على سطر المصروف نفسه في القيد (6300) — عليه
     # يقرأ التقرير التحليلي. يُمرَّر كسطر مقابل صريح لأن الحركة بسطر
     # مقابل واحد لا تحمل مركزًا.
@@ -3104,7 +3110,7 @@ def reverse_direct_expense(expense_id, *, company, actor=None, branch_scope=None
         # يسبق تاريخ المستند الأصلي، فمصروف مؤرَّخ لاحقًا لا يُعكس قبله (L-009).
         transaction_date=max(clock_today(), expense.expense_date),
         description=f"عكس مصروف مباشر {document_label(expense)}",
-        counterpart_account=get_or_create_account(expense.company, "6300"),
+        counterpart_account=project_cost_account(expense.company),
         created_by=actor,
         branch=expense.branch,
     )
@@ -3178,7 +3184,11 @@ def post_material_loss(loss_id, *, company, actor=None, branch_scope=None) -> Ma
     # تُعرف قبلها. الرفض داخل @transaction.atomic يرجّع استهلاك المخزون.
     if loss.project_id is not None:
         assert_project_budget_allows(loss.company, loss.project, total_cost, actor=actor, label="إتلاف/فاقد مواد")
-    account_code = "6300" if loss.project_id is not None else "5200"
+    loss_account = (
+        project_cost_account(loss.company)
+        if loss.project_id is not None
+        else get_or_create_account(loss.company, "5200")
+    )
     entry = post_journal(
         company=loss.company,
         entry_date=loss.loss_date,
@@ -3187,7 +3197,7 @@ def post_material_loss(loss_id, *, company, actor=None, branch_scope=None) -> Ma
             + (f" — مشروع {loss.project.name}" if loss.project_id else "")
         ),
         lines=[
-            {"account": get_or_create_account(loss.company, account_code), "debit": total_cost, "credit": Decimal("0")},
+            {"account": loss_account, "debit": total_cost, "credit": Decimal("0")},
             {
                 "account": ProductAccountResolver(loss.company).account(loss.product, "inventory_account"),
                 "debit": Decimal("0"),
@@ -3320,7 +3330,7 @@ def post_project_resource_cost(cost_id, *, company, actor=None, branch_scope=Non
     )
     assert_project_budget_allows(company, cost.project, amount, actor=actor, label=cost.get_kind_display())
     _assign_number_shared(cost, "project_resource_cost", "PRC")
-    expense_account = get_or_create_account(company, "6300")
+    expense_account = project_cost_account(company)
     txn = post_treasury_transaction(
         company=company,
         treasury_account=cost.treasury_account,
@@ -3375,7 +3385,7 @@ def reverse_project_resource_cost(cost_id, *, company, actor=None, branch_scope=
         amount=cost.amount,
         transaction_date=max(clock_today(), cost.cost_date),
         description=f"عكس {cost.get_kind_display()} {document_label(cost)}",
-        counterpart_account=get_or_create_account(cost.company, "6300"),
+        counterpart_account=project_cost_account(cost.company),
         created_by=actor,
         branch=cost.branch,
     )
@@ -3403,7 +3413,6 @@ def assert_billing_adjustment_account(account, *, kind=None):
         raise ValueError("لا يُستخدم حساب دفعات العملاء المقدمة (2140) أو فروعه في بنود تعديل المستخلص.")
     if kind is None:
         return
-    from accounting.models import ChartOfAccount
 
     if kind == ContractingInvoiceAdjustmentItem.Kind.ADDITION:
         if account.kind != ChartOfAccount.Kind.REVENUE:
@@ -3448,7 +3457,6 @@ def billing_adjustments_pnl_net(billings):
     تخفيض ربح: ربح 30,000 وخصم منبع 10,000 كان يعرض 20,000. الحكم
     بنوع الحساب لا كوده: إيراد/مصروف فقط يدخل الربح.
     """
-    from accounting.models import ChartOfAccount
 
     net = Decimal("0")
     rows = ContractingInvoiceAdjustment.objects.filter(billing__in=billings).values_list(

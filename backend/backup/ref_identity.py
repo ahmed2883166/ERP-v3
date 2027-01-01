@@ -363,6 +363,7 @@ def plain_id_target(label, field_name, row, package_rows=None, global_refs=None)
         "accounting.JournalEntry",
         "retail.StockMovement",
         "retail.StockCostLayer",
+        "retail.StockLayerConsumption",
     }:
         return JOURNAL_SOURCE_MODELS.get(str(row.get("source_type") or "").strip())
     if label == "notifications.EmailLog" and field_name == "related_id":

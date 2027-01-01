@@ -29,6 +29,10 @@ def _account(company, code, name, kind, *, active=True):
 class AccountLinksTests(TestCase):
     def setUp(self):
         self.company, self.branch, self.user = make_company()
+        # الشاشة بقت تعرض حقول نشاط الشركة وحده؛ التست بيقارن قائمة الحقول
+        # الكاملة، فبيفعّل الأنشطة اللي بتملكها (النقل والطبي والاستيراد).
+        for activity in ("logistics", "medical", "foreigntrade", "cartrade"):
+            activate_activity(self.company, activity)
         self.user.is_superuser = True
         self.user.save(update_fields=["is_superuser"])
         self.client = APIClient()
@@ -128,7 +132,11 @@ class SingleEditorTests(TestCase):
         self.company, self.branch, self.user = make_company()
         # الشاشة بقت تعرض حقول نشاط الشركة وحده؛ ربط تقسيط العربيات مصدره
         # نشاط cartrade، فالتست بيفعّله عشان يفحص صفوفه (الفحص نفسه ما اتغيرش).
-        activate_activity(self.company, "cartrade")
+        # الشاشة بقت تعرض حقول نشاط الشركة وحده؛ ربط تقسيط العربيات مصدره
+        # نشاط cartrade وحساب الرسوم الجمركية قسم foreigntrade، فالتست بيفعّل
+        # النشاطين عشان يفحص صفوفهم (الفحص نفسه ما اتغيرش).
+        for activity in ("cartrade", "foreigntrade"):
+            activate_activity(self.company, activity)
         self.user.is_superuser = True
         self.user.save(update_fields=["is_superuser"])
         self.client = APIClient()

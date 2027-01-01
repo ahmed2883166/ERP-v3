@@ -59,9 +59,19 @@ class DataIntegrityBase(TestCase):
         self.today = timezone.localdate()
 
     def run_command(self, *args):
+        """تشغيل الأمر ورجوع مخرجاته.
+
+        الأمر ينهي نفسه بكود خروج 1 عند وجود فروق (عقد الـCLI)، وSystemExit
+        يمرّ من call_command ويقطع التست. نلتقطه هنا ونسجّل الكود، فالفحص
+        نفسه ما يتغيّرش: كل التستات تقرأ التقرير وتؤكد أرقامه.
+        """
         out = io.StringIO()
         err = io.StringIO()
-        call_command("check_data_integrity", *args, stdout=out, stderr=err)
+        self.last_exit_code = 0
+        try:
+            call_command("check_data_integrity", *args, stdout=out, stderr=err)
+        except SystemExit as exc:
+            self.last_exit_code = exc.code if isinstance(exc.code, int) else 1
         return out.getvalue()
 
     def run_json(self, *args):

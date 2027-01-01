@@ -57,9 +57,7 @@ class ProjectCostReportAsOfReversalTests(MaterialIssueTrackedStockTests):
         post_material_issue(issue.pk, company=self.company, actor=self.user)
         issue.refresh_from_db()
         self.assertEqual(issue.total_cost, Decimal("1000.00"))
-        reverse_material_issue(
-            issue.pk, company=self.company, actor=self.user, entry_date=self.REVERSAL_DATE
-        )
+        reverse_material_issue(issue.pk, company=self.company, actor=self.user, entry_date=self.REVERSAL_DATE)
         issue.refresh_from_db()
         self.assertEqual(issue.status, MaterialIssue.Status.REVERSED)
         return issue

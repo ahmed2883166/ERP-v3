@@ -3472,13 +3472,23 @@ def billing_adjustments_pnl_net(billings):
     return _money(net)
 
 
-def _live_at_date(queryset, live_statuses, date_field, date_to, reversed_status):
+def _live_at_date(
+    queryset,
+    live_statuses,
+    date_field,
+    date_to,
+    reversed_status,
+    reversal_date_path="journal_entry__reversals__entry_date",
+):
     """مستندات سارية بتاريخ `date_to`: حالتها الحالية + ما عُكس **بعد** التاريخ.
 
-    بند ١٨٣: فلترة المستخلصات (والشهادات) بالحالة الحالية كانت تخفي مستندًا
-    كان ساريًا في تاريخ التقرير ثم عُكس بعده، فيظهر تقرير فترة سابقة كأن
-    الأعمال لم تُنفَّذ. تاريخ العكس هو تاريخ قيد العكس المرحّل، لا تاريخ
-    المستند. بلا `date_to` تبقى الحالة الحالية وحدها (السلوك القديم).
+    بند ١٨٣: فلترة المستندات بالحالة الحالية كانت تخفي مستندًا كان ساريًا في
+    تاريخ التقرير ثم عُكس بعده، فيظهر تقرير فترة سابقة كأن العمل لم يُنفَّذ.
+    تاريخ العكس هو تاريخ مستند العكس المرحّل، لا تاريخ المستند الأصلي.
+    `reversal_date_path` يحدّد من أين يُقرأ ذلك التاريخ: قيد اليومية
+    (`journal_entry__reversals__entry_date`) أو حركة الخزينة
+    (`reversal_transaction__transaction_date`) حسب المستند.
+    بلا `date_to` تبقى الحالة الحالية وحدها (السلوك القديم).
     """
     if date_to is None:
         return queryset.filter(status__in=live_statuses)
@@ -3486,7 +3496,7 @@ def _live_at_date(queryset, live_statuses, date_field, date_to, reversed_status)
     reversed_later = queryset.filter(
         status=reversed_status,
         **{f"{date_field}__lte": date_to},
-        journal_entry__reversals__entry_date__gt=date_to,
+        **{f"{reversal_date_path}__gt": date_to},
     )
     return (live | reversed_later).distinct()
 
@@ -3554,10 +3564,16 @@ def project_cost_report(project, *, date_to=None) -> dict:
         "return_date",
     ).aggregate(total=Sum("total_cost"))["total"] or Decimal("0")
     materials = _money(materials - material_returns)
+    # مصروف مباشر عُكس **بعد** تاريخ التقرير كان تكلفة قائمة فيه: فلتر
+    # الحالة الحالية كان يستبعده من كل تاريخ فيقلّ ربح الفترة الماضية.
     direct = _cut(
-        DirectExpense.objects.filter(
-            project=project,
-            status=DirectExpense.Status.POSTED,
+        _live_at_date(
+            DirectExpense.objects.filter(project=project),
+            (DirectExpense.Status.POSTED,),
+            "expense_date",
+            date_to,
+            DirectExpense.Status.REVERSED,
+            "reversal_transaction__transaction_date",
         ),
         "expense_date",
     ).aggregate(total=Sum("amount"))["total"] or Decimal("0")
@@ -3571,20 +3587,29 @@ def project_cost_report(project, *, date_to=None) -> dict:
         date_to,
         SubcontractorCertificate.Status.REVERSED,
     ).aggregate(total=Sum("amount"))["total"] or Decimal("0")
+    # دفعة مقاول باطن عُكست بعد تاريخ التقرير: نفس القاعدة — تُحسب بتاريخها.
     unlinked = _cut(
-        SubcontractorPayment.objects.filter(
-            contract__project=project,
-            status=SubcontractorPayment.Status.POSTED,
-            certificate__isnull=True,
+        _live_at_date(
+            SubcontractorPayment.objects.filter(contract__project=project, certificate__isnull=True),
+            (SubcontractorPayment.Status.POSTED,),
+            "payment_date",
+            date_to,
+            SubcontractorPayment.Status.REVERSED,
+            "reversal_transaction__transaction_date",
         ),
         "payment_date",
     ).aggregate(cash=Sum("amount"), held=Sum("retention_held"))
     subcontractor = _money(certified) + _money((unlinked["cash"] or Decimal("0")) + (unlinked["held"] or Decimal("0")))
     # M-024/ب: العمالة والمعدات المرحّلة صارت بنود تكلفة مهيكلة على المشروع.
+    # تكلفة عمالة/معدات عُكست بعد تاريخ التقرير كانت قائمة فيه — تُحسب بتاريخها.
     resource_costs = _cut(
-        ProjectResourceCost.objects.filter(
-            project=project,
-            status=ProjectResourceCost.Status.POSTED,
+        _live_at_date(
+            ProjectResourceCost.objects.filter(project=project),
+            (ProjectResourceCost.Status.POSTED,),
+            "cost_date",
+            date_to,
+            ProjectResourceCost.Status.REVERSED,
+            "reversal_transaction__transaction_date",
         ),
         "cost_date",
     ).aggregate(

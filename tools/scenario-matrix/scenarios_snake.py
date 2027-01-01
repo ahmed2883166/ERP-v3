@@ -115,6 +115,9 @@ def _open_company(ctx):
 
         if not CompanyModule.objects.filter(company=ctx.company, module__code=activity).exists():
             activate_activity(ctx.company, activity)
+    # السنة السابقة مفتوحة كمان: السلسلة تفتح سنة كاملة وتقرير الزكاة فيها
+    # يُحسب على سنة سابقة (day.year - 1)، فبلا فترات مفتوحة لها يرفض الترحيل.
+    create_fiscal_year(ctx.company, TODAY().year - 1)
     create_fiscal_year(ctx.company, TODAY().year)
     cash = TreasuryAccount.objects.create(
         company=ctx.company,

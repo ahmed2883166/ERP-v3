@@ -26,8 +26,11 @@ from permissions.models import Permission, Role, RolePermission
 from permissions.services import assign_role
 from reports.services import bonus_report, payroll_cycle_report, salary_increase_report
 
-JAN = (datetime.date(2027, 1, 1), datetime.date(2027, 1, 31))
-FEB = (datetime.date(2027, 2, 1), datetime.date(2027, 2, 28))
+# الشهر المستهدف والشهر التالي له — مُزاحان للخلف شهرًا: تاريخ إنشاء الدورة
+# الحقيقي (يوم التشغيل) كان يقع على أول يناير فيختلط بسطور الشهر المستهدف
+# في تقرير يوم الإنشاء. الأرقام والتوقعات كما هي.
+JAN = (datetime.date(2026, 12, 1), datetime.date(2026, 12, 31))
+FEB = (datetime.date(2027, 1, 1), datetime.date(2027, 1, 31))
 
 
 class PayrollReportsBase(HrTestBase):

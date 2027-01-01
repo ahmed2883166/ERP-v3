@@ -287,7 +287,7 @@ class ActivityScenarioBase(TestCase):
         self.assertEqual(
             pre_close_check(ctx.company, fiscal_year, confirmed_no_payroll_months=confirm_no_payroll_months), []
         )
-        drop_older_fiscal_years(self.company, fiscal_year)
+        drop_older_fiscal_years(ctx.company, fiscal_year)
         closed_year, closing_entry = close_fiscal_year(
             ctx.company, fiscal_year, user=ctx.admin, confirm_no_payroll_months=confirm_no_payroll_months
         )

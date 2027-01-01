@@ -21,6 +21,10 @@ from permissions.services import assign_role, seed_default_roles
 
 def make_company():
     company = create_company_with_setup(name=unique_company_name())
+    # عبور رأس السنة: فتح فترات السنة السابقة (إعداد اختبارات فقط).
+    from core.test_support import open_rollover_periods
+
+    open_rollover_periods(company)
     seed_default_chart(company)
     # بند ٣٢: استلام الشيك الوارد المؤجل يُرحّل «مدين أوراق قبض (1120) /
     # دائن العميل»، فالشركة الاختبارية تربط الحساب كأن دليل حساباتها اتظبط،

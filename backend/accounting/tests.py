@@ -30,6 +30,12 @@ def make_company(username="admin"):
     """شركة + مستخدم مدير. `username` قابل للتغيير: اختبار يحتاج شركة ثانية
     في نفس الحالة كان يصطدم بقيد «admin» المكرر (نفس نمط assets/hr)."""
     company = create_company_with_setup(name=unique_company_name())
+    # عبور رأس السنة: تستات المحاسبة تُرحّل مستندات مؤرخة بالسنة السابقة،
+    # فتُفتح فتراتها هنا (إعداد اختبارات فقط). الموديولات التي تقيس «لا فترة
+    # لاحقة/سنة واحدة» تحذف السنة الإضافية في setUp بتاعها صراحةً.
+    from core.test_support import open_rollover_periods
+
+    open_rollover_periods(company)
     seed_default_chart(company)
     activate_core_modules(company)
     roles = seed_default_roles(company)

@@ -814,6 +814,8 @@ OWNER_ADVANCE_CODE = "1180"
 MEDICAL_REVENUE_CODE = "4310"
 EXPIRED_PACKAGE_REVENUE_CODE = "4315"
 UNCLASSIFIED_RECEIPT_CODE = "2190"
+# «إيداعات في الطريق» — أصل بطبيعته، لا يُقيَّد دائنًا في قيد جديد.
+DEPOSITS_IN_TRANSIT_CODE = "1990"
 INTER_BRANCH_CLEARING_CODE = "1900"
 WIP_CODE = "1240"
 DELIVERED_NOT_INVOICED_CODE = "1210"
@@ -876,6 +878,7 @@ ACCOUNT_SETTING_LABELS = {
     "owner_advance_account": "دفعات ومطالبات أصحاب العربيات",
     "medical_revenue_account": "إيرادات الخدمات الطبية",
     "unclassified_receipt_account": "القبض غير المصنّف",
+    "deposits_in_transit_account": "إيداعات في الطريق",
     "inter_branch_clearing_account": "جارٍ بين الفروع",
     "work_in_progress_account": "أعمال تحت التنفيذ",
     "delivered_not_invoiced_account": "بضاعة مسلّمة لم تُفوتر",
@@ -1245,6 +1248,21 @@ def unclassified_receipt_account(company: Company) -> ChartOfAccount:
     التزام حتى يُصنَّف القبض — لا أصل، وإلا ظهرت أصول سالبة.
     """
     return _control_account(company, "unclassified_receipt_account", UNCLASSIFIED_RECEIPT_CODE)
+
+
+def deposits_in_transit_account(company: Company) -> ChartOfAccount:
+    """إيداعات في الطريق (1990): الربط إن وُجد، وإلا الكود القياسي.
+
+    الحارس في `post_journal` كان يقارن الكود المحفور "1990"، فشركة بدليل
+    مخصص إمّا تُفلت من الحارس (الحساب بكود آخر) أو تُرفض على حساب آخر
+    يحمل الرقم نفسه.
+    """
+    return _control_account(company, "deposits_in_transit_account", DEPOSITS_IN_TRANSIT_CODE)
+
+
+def deposits_in_transit_code(company: Company) -> str:
+    """كود «إيداعات في الطريق» للشركة — قراءة بلا إنشاء ولا رفض."""
+    return linked_account_code(company, "deposits_in_transit_account", DEPOSITS_IN_TRANSIT_CODE)
 
 
 def unclassified_receipt_account_for_seeding(company: Company) -> ChartOfAccount:
@@ -2466,8 +2484,13 @@ def post_journal(
         # القديم (1990 مدين / 2190 دائن) لا يحتاجه.
         # الفحص يشمل credit_fc أيضًا: سطر بعملة أجنبية قد يحمل الدائن في
         # المبلغ الأجنبي وحده قبل اشتقاق الأساسي.
-        if account.code == "1990" and reversal_of is None and (credit > 0 or credit_fc > 0):
-            raise ValueError("1990 «إيداعات في الطريق» لا يُقيَّد دائنًا — القبض غير المصنّف على 2190 «قبض غير مصنّف».")
+        # الكود من ربط الشركة لا المحفور: شركة بدليل مخصص تُفلت من الحارس
+        # لو الحساب بكود آخر، أو تُرفض على حساب آخر يحمل الرقم 1990.
+        if account.code == deposits_in_transit_code(company) and reversal_of is None and (credit > 0 or credit_fc > 0):
+            raise ValueError(
+                f"{account.code} «إيداعات في الطريق» لا يُقيَّد دائنًا — القبض غير المصنّف على "
+                f"{linked_account_code(company, 'unclassified_receipt_account', UNCLASSIFIED_RECEIPT_CODE)} «قبض غير مصنّف»."
+            )
         if is_base:
             debit_fc, credit_fc = debit, credit
         elif has_fc and has_base:

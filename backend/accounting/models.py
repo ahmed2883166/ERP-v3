@@ -835,6 +835,17 @@ class AccountingSettings(models.Model):
         verbose_name="حساب فروق جرد المخزون",
         related_name="settings_stock_count_variance",
     )
+    # إيداعات في الطريق (1990): أصل بطبيعته، لا يُقيَّد دائنًا في قيد جديد.
+    # كان الكود محفورًا في حارس post_journal، فشركة بدليل مخصص تُفلت من
+    # الحارس أو تُرفض على حساب آخر يحمل الرقم نفسه.
+    deposits_in_transit_account = models.ForeignKey(
+        ChartOfAccount,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="حساب إيداعات في الطريق",
+        related_name="settings_deposits_in_transit",
+    )
     # تكاليف المشاريع (6300): مصروف مباشر على مشروع مقاولات — صرفية،
     # مصروف مباشر، إتلاف مواد على مشروع، ودفعة مقاول باطن بلا شهادة.
     # كان الكود محفورًا في مسارات المقاولات وget_or_create_account كان

@@ -158,6 +158,9 @@ class PayrollPathsClosedTests(HrTestBase):
             # المستخدم المقيّد بفرع، فيصير 404 ويضيع إثبات منع الصلاحية.
             scope=SalaryIncreaseDecision.Scope.LIST,
         )
+        # get_queryset يشترط صلة بالفرع (إدارة/موظف/سطر)، وإلا فالقرار خارج
+        # نطاق المستخدم المقيّد بفرع → 404 بدل إثبات منع الصلاحية.
+        decision.employees.add(self.employee)
         self._as(self.viewer)
         preview = self.client.post(
             "/api/hr/salary-increase-decisions/preview/",

@@ -20,6 +20,7 @@ from accounting.models import JournalEntry
 from accounting.services import get_or_create_account, post_journal, seed_default_chart
 from core.models import User
 from core.services import create_company_with_setup
+from core.test_support import open_rollover_periods
 from modules.services import activate_activity, activate_core_modules
 from partners.services import create_customer_with_opening
 from retail.costing import receive_stock
@@ -33,6 +34,8 @@ from .services import post_material_issue, reverse_material_issue
 class MaterialIssueCostVarianceReversalTests(TestCase):
     def setUp(self):
         company = create_company_with_setup(name="شركة صرفية بفرق تكلفة")
+        # عبور رأس السنة: قيود ٢٠٢٦ تحتاج فترتها مفتوحة (إعداد اختبارات فقط).
+        open_rollover_periods(company)
         seed_default_chart(company)
         activate_core_modules(company)
         activate_activity(company, "contracting")

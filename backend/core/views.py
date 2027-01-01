@@ -1296,8 +1296,16 @@ class UserViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
         # أوضح للمستخدم في حالته.
         self.get_queryset()
         user = request.user
-        if not getattr(user, "is_superuser", False) and getattr(user, "role", None) == User.Role.VIEWER:
-            raise _Denied("قائمة المستخدمين متاحة لمدير النظام ومسؤول الموارد البشرية فقط.")
+        # قرار أحمد (٢/١): قائمة المستخدمين للمدير أو من يملك إدارة
+        # المستخدمين، لا لكل من يملك عرض النواة. الشاشات التي تحتاج اختيار
+        # مستخدم (سجل التدقيق) لها مسار البحث المصغّر، لا هذه القائمة.
+        from permissions.services import user_has_permission_in_request
+
+        if not getattr(user, "is_superuser", False):
+            is_admin = getattr(user, "role", None) in (User.Role.ADMIN, User.Role.HR)
+            can_manage = user_has_permission_in_request(request, self.get_company(), "core", "manage")
+            if not (is_admin or can_manage):
+                raise _Denied("قائمة المستخدمين متاحة لمدير النظام ومسؤول إدارة المستخدمين فقط.")
         return super().list(request, *args, **kwargs)
 
     def get_serializer_class(self):

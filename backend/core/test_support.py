@@ -11,10 +11,24 @@ from django.utils import timezone
 
 
 def open_rollover_periods(company):
-    """يفتح الفترات المحاسبية للسنة السابقة والحالية والقادمة للشركة."""
+    """يفتح الفترات المحاسبية للسنة السابقة والحالية للشركة.
+
+    السنة القادمة **لا** تُفتح: اختبارات كثيرة تقيس سلوك «لا فترة مفتوحة
+    تالية» (رفض ترحيل في المستقبل، إقفال السنة وفتح التالية، إعادة الفتح)،
+    وفتحها مسبقًا يغيّر أرضية الفترات التي تقوم عليها هذه الاختبارات.
+    السنة السابقة وحدها هي ما يحتاجه عبور رأس السنة: بيانات ديسمبر ٢٠٢٦
+    في اختبارات يناير ٢٠٢٧.
+    """
+    from core.models import FiscalYear
     from core.services import create_fiscal_year
 
+    # شركة سنتها المالية لا تبدأ في يناير: سنة ميلادية إضافية تتداخل مع
+    # سنتها الحالية فتصطدم بقيد عدم التداخل — لا نضيف لها شيئًا.
+    if int(getattr(company, "fiscal_year_start_month", 1) or 1) != 1:
+        return company
     current = timezone.localdate().year
-    for year in (current - 1, current, current + 1):
+    for year in (current - 1, current):
+        if FiscalYear.objects.filter(company=company, name=str(year)).exists():
+            continue
         create_fiscal_year(company, year)
     return company

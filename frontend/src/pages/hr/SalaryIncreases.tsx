@@ -33,6 +33,7 @@ import {
 } from "../../components/ui";
 import { DocumentHistoryPanel } from "../../components/DocumentHistory";
 import { Button } from "../../components/Button";
+import { ExtraOptions } from "../../components/ExtraOptions";
 import { ListFilters } from "../../components/ListFilters";
 import { RowActions } from "../../components/RowActions";
 import { labelOfStatus } from "../../labels";
@@ -501,11 +502,6 @@ export default function SalaryIncreasesPage() {
                 <span className="small muted">نوع العقد «أخرى» لا يُفلتر تلقائيًا: علّم الموظفين بنفسك من القائمة بالأسفل.</span>
               </div>
             )}
-            <label className="field"><span>الإدارة (فلتر)</span>
-              <select value={department} onChange={(e) => setDepartment(e.target.value)}>
-                <option value="">كل الإدارات</option>
-                {(departments.data ?? []).map((d) => <option key={d.id} value={String(d.id)}>{d.name_ar}</option>)}
-              </select></label>
             <label className="field"><span>طريقة التطبيق *</span>
               <select
                 value={applyMode}
@@ -530,6 +526,36 @@ export default function SalaryIncreasesPage() {
                 </small>
               </label>
             )}
+            {/* فلترة زيادة: الإدارة والدرجة والمسمى والفرع مخفيين افتراضيًا —
+                الشاشة تفضل نضيفة، واللي عايز يضيّق يفتحهم (قاعدة ٢ يناير).
+                مقفولة = بلا فلتر = كل الموظفين؛ والقيم المختارة تفضل محفوظة
+                ومحسوبة في العدد الظاهر جنب الزرار. */}
+            <ExtraOptions
+              label="فلتر"
+              activeCount={[department, grade, position, branchFilter].filter(Boolean).length}
+              action={
+                // زرار «كل الموظفين»: يمسح الفلترة كلها فترجع القايمة كاملة.
+                <Button
+                  variant="outline-secondary"
+                  size="sm"
+                  type="button"
+                  onClick={() => {
+                    setDepartment("");
+                    setGrade("");
+                    setPosition("");
+                    setBranchFilter("");
+                    setPreview(null);
+                  }}
+                >
+                  كل الموظفين
+                </Button>
+              }
+            >
+            <label className="field"><span>الإدارة (فلتر)</span>
+              <select value={department} onChange={(e) => setDepartment(e.target.value)}>
+                <option value="">كل الإدارات</option>
+                {(departments.data ?? []).map((d) => <option key={d.id} value={String(d.id)}>{d.name_ar}</option>)}
+              </select></label>
             <label className="field"><span>الدرجة الوظيفية</span>
               <select value={grade} onChange={(e) => { setGrade(e.target.value); setPreview(null); }}>
                 <option value="">كل الدرجات</option>
@@ -545,6 +571,7 @@ export default function SalaryIncreasesPage() {
                 <option value="">كل الفروع</option>
                 {(branches.data ?? []).map((b) => <option key={b.id} value={String(b.id)}>{b.name}</option>)}
               </select></label>
+            </ExtraOptions>
             <div style={{ gridColumn: "1 / -1" }}>
               <div className="form-grid">
                 <label className="field"><span>شهر السريان *</span>

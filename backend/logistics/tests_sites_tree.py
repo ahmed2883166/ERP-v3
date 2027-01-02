@@ -124,7 +124,6 @@ class SitesTreeTests(LogisticsBase):
 
         Shipment.objects.create(
             company=self.company,
-            branch=self.branch,
             customer=self.shipper,
             from_city=city,
             to_city=city,
@@ -193,7 +192,7 @@ class CarrierTests(LogisticsBase):
 class VehicleDeleteGuardTests(LogisticsBase):
     """العربية اللي عليها شغل ما تتشالش — تتعلّم «غير مفعّلة» بس."""
 
-    def vehicle(self, plate="ن ص 9001"):
+    def make_vehicle(self, plate="ن ص 9001"):
         return Vehicle.objects.create(
             company=self.company,
             owner=self.owner,
@@ -204,7 +203,7 @@ class VehicleDeleteGuardTests(LogisticsBase):
         )
 
     def test_vehicle_with_a_trip_is_not_deleted(self):
-        vehicle = self.vehicle()
+        vehicle = self.make_vehicle()
         Trip.objects.create(
             company=self.company,
             branch=self.branch,
@@ -219,14 +218,14 @@ class VehicleDeleteGuardTests(LogisticsBase):
         self.assertTrue(Vehicle.objects.filter(pk=vehicle.pk).exists())
 
     def test_vehicle_without_movements_is_deleted(self):
-        vehicle = self.vehicle("ن ص 9002")
+        vehicle = self.make_vehicle("ن ص 9002")
         resp = self.client.delete(f"/api/logistics/vehicles/{vehicle.pk}/")
         self.assertEqual(resp.status_code, 204, resp.content)
         self.assertFalse(Vehicle.objects.filter(pk=vehicle.pk).exists())
 
     def test_vehicle_row_reports_whether_it_has_movements(self):
-        used = self.vehicle("ن ص 9003")
-        free = self.vehicle("ن ص 9004")
+        used = self.make_vehicle("ن ص 9003")
+        free = self.make_vehicle("ن ص 9004")
         Trip.objects.create(
             company=self.company,
             branch=self.branch,

@@ -221,8 +221,8 @@
 /* اسم الموظف في الورق: أوسع عمود، سطر واحد، ويُقصّر بثلاث نقط لو طال.
    وأعمدة المبالغ بعرض يكفي الآلاف وخانتين عشريتين بلا قص (طلب أحمد ٨:١٦ م). */
 .report-print-table .report-print-name {
-  width: 52%;
-  max-width: 52%;
+  width: auto;
+  max-width: none;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -249,6 +249,26 @@
 }
 .print-area .print-page-foot {
   font-size: 0.95rem;
+}
+/* جدول الورقة ياخد عرض منطقة الطباعة كامل ويتوزّع على الأعمدة بنسب
+   (طلب أحمد ٨:٣٠ م) — مش عرض ثابت يسيب نص الورقة فاضي. */
+.report-print-table {
+  width: 100%;
+  table-layout: fixed;
+}
+/* اسم الموظف والمبالغ بخط أكبر من باقي الخلايا، وصفوف أعلى — الورقة تبان
+   مليانة (طلب أحمد ٨:٣١ م). */
+.report-print-table td.report-print-name {
+  font-size: 1.06rem;
+  font-weight: 600;
+}
+.report-print-table td.num,
+.report-print-table th.num {
+  font-size: 1.04rem;
+}
+.report-print-table tbody td {
+  padding-top: 0.62rem;
+  padding-bottom: 0.62rem;
 }
 .report-print-table .report-print-serial {
   width: 2.2rem;

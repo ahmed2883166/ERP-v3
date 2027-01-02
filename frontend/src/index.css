@@ -3256,3 +3256,23 @@ kbd {
   padding: 0.4rem 1rem;
   border-top: 1px solid var(--border, #e2e8f0);
 }
+
+/* ══ طباعة الكشوف: منطقة الطباعة تاخد عرض الورقة كامل (طلب أحمد ٨:٣٠ م) ══
+   حاوية المعاينة كانت بتحصر المستند في ~نص العرض، فالجدول يطلع ضيق
+   والورقة نصها فاضي. القاعدة دي في آخر الملف عشان تكسب أي عرض سابق. */
+@media print {
+  .erp-modal-backdrop,
+  .erp-modal,
+  .print-modal,
+  .print-area {
+    width: 100% !important;
+    max-width: none !important;
+    margin: 0 !important;
+  }
+  .print-area {
+    padding: 0 !important;
+  }
+  .report-print-table {
+    width: 100% !important;
+  }
+}

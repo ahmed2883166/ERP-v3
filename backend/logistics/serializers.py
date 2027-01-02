@@ -16,10 +16,12 @@ from partners.models import Supplier
 from treasury.models import TreasuryAccount
 from .models import (
     CustodyAdvanceRefund,
+    Center,
     City,
     CommissionType,
     Driver,
     DriverCustody,
+    Governorate,
     InsuranceRelease,
     OwnerAdvance,
     OwnerAgreement,
@@ -115,6 +117,131 @@ def _check_branch_move(serializer, attrs):
         raise serializers.ValidationError({"branch": "لا يمكن تغيير فرع المستند بعد إنشائه."})
 
 
+class GovernorateSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    """محافظة في شجرة المواقع — التكرار مرفوض برسالة عربية (400)."""
+
+    centers_count = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Governorate
+        fields = ["id", "company", "name", "is_active", "centers_count", "created_at"]
+        read_only_fields = ["company", "created_at"]
+
+    def get_centers_count(self, obj):
+        return obj.centers.count()
+
+    def validate_name(self, value):
+        name = clean_city_name(value)
+        if not name:
+            raise serializers.ValidationError("اسم المحافظة مطلوب.")
+        return name
+
+    def validate(self, attrs):
+        attrs = super().validate(attrs)
+        name = attrs.get("name")
+        if name is None and self.instance is not None:
+            name = self.instance.name
+        normalized = normalize_city_name(name)
+        company = _company(self, attrs)
+        center = attrs.get("center", getattr(self.instance, "center", None) if self.instance else None)
+        if center is not None:
+            _check(company, "center", center)
+        if company is not None and normalized:
+            duplicates = Governorate.objects.filter(company=company, normalized_name=normalized)
+            if self.instance is not None:
+                duplicates = duplicates.exclude(pk=self.instance.pk)
+            existing = duplicates.first()
+            if existing is not None:
+                raise serializers.ValidationError(
+                    {"name": f"المحافظة «{existing.name}» موجودة بالفعل في القائمة — لا تُضاف مرتين."}
+                )
+        return attrs
+
+    def _save_unique(self, save):
+        try:
+            with transaction.atomic():
+                return save()
+        except IntegrityError:
+            raise serializers.ValidationError(
+                {"name": "هذه المحافظة موجودة بالفعل في القائمة — لا تُضاف مرتين."}
+            ) from None
+
+    def create(self, validated_data):
+        return self._save_unique(lambda: super(GovernorateSerializer, self).create(validated_data))
+
+    def update(self, instance, validated_data):
+        return self._save_unique(lambda: super(GovernorateSerializer, self).update(instance, validated_data))
+
+
+class CenterSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
+    """مركز تابع لمحافظة — التكرار داخل المحافظة نفسها مرفوض برسالة عربية."""
+
+    governorate_name = serializers.CharField(source="governorate.name", read_only=True)
+    cities_count = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Center
+        fields = [
+            "id",
+            "company",
+            "governorate",
+            "governorate_name",
+            "name",
+            "is_active",
+            "cities_count",
+            "created_at",
+        ]
+        read_only_fields = ["company", "created_at"]
+
+    def get_cities_count(self, obj):
+        return obj.cities.count()
+
+    def validate_name(self, value):
+        name = clean_city_name(value)
+        if not name:
+            raise serializers.ValidationError("اسم المركز مطلوب.")
+        return name
+
+    def validate(self, attrs):
+        attrs = super().validate(attrs)
+        company = _company(self, attrs)
+        governorate = attrs.get("governorate", getattr(self.instance, "governorate", None))
+        if governorate is None:
+            raise serializers.ValidationError({"governorate": "المحافظة مطلوبة."})
+        _check(company, "governorate", governorate)
+        name = attrs.get("name")
+        if name is None and self.instance is not None:
+            name = self.instance.name
+        normalized = normalize_city_name(name)
+        if company is not None and normalized:
+            duplicates = Center.objects.filter(
+                company=company, governorate=governorate, normalized_name=normalized
+            )
+            if self.instance is not None:
+                duplicates = duplicates.exclude(pk=self.instance.pk)
+            existing = duplicates.first()
+            if existing is not None:
+                raise serializers.ValidationError(
+                    {"name": f"المركز «{existing.name}» موجود بالفعل في هذه المحافظة — لا يُضاف مرتين."}
+                )
+        return attrs
+
+    def _save_unique(self, save):
+        try:
+            with transaction.atomic():
+                return save()
+        except IntegrityError:
+            raise serializers.ValidationError(
+                {"name": "هذا المركز موجود بالفعل في هذه المحافظة — لا يُضاف مرتين."}
+            ) from None
+
+    def create(self, validated_data):
+        return self._save_unique(lambda: super(CenterSerializer, self).create(validated_data))
+
+    def update(self, instance, validated_data):
+        return self._save_unique(lambda: super(CenterSerializer, self).update(instance, validated_data))
+
+
 class CitySerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
     """بلد في قائمة الشركة — التكرار مرفوض برسالة عربية (400).
 
@@ -125,8 +252,11 @@ class CitySerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerialize
 
     class Meta:
         model = City
-        fields = ["id", "company", "name", "is_active", "created_at"]
+        fields = ["id", "company", "name", "center", "center_name", "governorate_name", "is_active", "created_at"]
         read_only_fields = ["company", "created_at"]
+
+    center_name = serializers.CharField(source="center.name", read_only=True, default=None)
+    governorate_name = serializers.CharField(source="center.governorate.name", read_only=True, default=None)
 
     def validate_name(self, value):
         name = clean_city_name(value)
@@ -286,10 +416,19 @@ class OwnerVehicleSerializer(serializers.ModelSerializer):
     """عربية في قائمة صاحبها: بيانات المركبة نفسها من Vehicle، بلا تكرار."""
 
     status_display = serializers.CharField(source="get_status_display", read_only=True)
+    has_movements = serializers.BooleanField(read_only=True)
 
     class Meta:
         model = Vehicle
-        fields = ["id", "plate_number", "vehicle_type", "capacity_kg", "status", "status_display"]
+        fields = [
+            "id",
+            "plate_number",
+            "vehicle_type",
+            "capacity_kg",
+            "status",
+            "status_display",
+            "has_movements",
+        ]
 
 
 class OwnerProfileSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):
@@ -298,6 +437,15 @@ class OwnerProfileSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelS
     country_display = serializers.CharField(source="get_country_display", read_only=True)
     membership_type_display = serializers.CharField(source="get_membership_type_display", read_only=True)
     effective_commission_rate = serializers.DecimalField(max_digits=5, decimal_places=2, read_only=True)
+    center_name = serializers.CharField(source="center.name", read_only=True, default=None)
+    city_name = serializers.CharField(source="city.name", read_only=True, default=None)
+    location_label = serializers.CharField(read_only=True)
+    # اسم الناقل يُكتب على الطرف نفسه (Supplier.name): الناقل مورّد في هذا
+    # النظام (البوالص والتسويات تُشير إليه)، فالشاشة تكتب اسمه مرة واحدة هنا
+    # بدل ما تطلب من المستخدم ينشئ مورّدًا في شاشة أخرى الأول.
+    carrier_name = serializers.CharField(
+        required=False, allow_blank=False, write_only=True, max_length=255, trim_whitespace=True
+    )
     vehicles = serializers.SerializerMethodField()
     vehicles_count = serializers.SerializerMethodField()
 
@@ -309,8 +457,14 @@ class OwnerProfileSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelS
             "owner",
             "owner_name",
             "owner_phone",
+            "carrier_name",
             "country",
             "country_display",
+            "center",
+            "center_name",
+            "city",
+            "city_name",
+            "location_label",
             "membership_type",
             "membership_type_display",
             "membership_number",
@@ -326,6 +480,7 @@ class OwnerProfileSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelS
             "updated_at",
         ]
         read_only_fields = ["company", "created_at", "updated_at"]
+        extra_kwargs = {"owner": {"required": False, "allow_null": True}}
 
     def _vehicles(self, obj):
         # عربيات صاحب العربية من Vehicle (مالكها) لا من قائمة مخزَّنة هنا.
@@ -351,8 +506,58 @@ class OwnerProfileSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelS
         company = _company(self, attrs)
         if company is not None:
             attrs["company"] = company
-        _check(company, "owner", attrs.get("owner", getattr(self.instance, "owner", None)))
+        # الموقع: مركز أو بلد — واحد منهما لا الاثنان، وكلاهما من نفس الشركة.
+        center = attrs.get("center", getattr(self.instance, "center", None) if self.instance else None)
+        city = attrs.get("city", getattr(self.instance, "city", None) if self.instance else None)
+        if center is not None and city is not None:
+            raise serializers.ValidationError(
+                {"city": "اختر المركز أو البلد، لا الاثنين معًا."}
+            )
+        _check(company, "center", center)
+        _check(company, "city", city)
+        carrier_name = attrs.pop("carrier_name", None)
+        owner = attrs.get("owner", getattr(self.instance, "owner", None))
+        if carrier_name is not None and carrier_name.strip():
+            if self.instance is None and owner is None:
+                attrs["owner"] = self._resolve_owner(company, carrier_name.strip())
+            else:
+                attrs["carrier_name"] = carrier_name.strip()
+        elif self.instance is None and owner is None:
+            raise serializers.ValidationError({"carrier_name": "اسم الناقل مطلوب."})
+        _check(company, "owner", attrs.get("owner", owner))
         return attrs
+
+    @staticmethod
+    def _resolve_owner(company, name):
+        """الناقل مورّد في هذا النظام: الاسم يُطابق مورّدًا موجودًا أو يُنشئه.
+
+        المطابقة بالاسم غير الحساس لحالة الأحرف: كتابة الاسم نفسه مرتين لا
+        تُنشئ مورّدًا ثانيًا. المورّد الذي له ملف ناقل بالفعل يُرفض برسالة
+        واضحة بدل إنشاء ملف ثانٍ لصاحب واحد (OneToOne).
+        """
+        if company is None:
+            raise serializers.ValidationError({"carrier_name": "الشركة مطلوبة."})
+        existing = Supplier.objects.filter(company=company, name__iexact=name).first()
+        if existing is not None:
+            if OwnerProfile.objects.filter(owner=existing).exists():
+                raise serializers.ValidationError(
+                    {"carrier_name": f"الناقل «{existing.name}» مسجَّل بالفعل — عدّله من جدول الناقلين."}
+                )
+            return existing
+        return Supplier.objects.create(company=company, name=name)
+
+    def create(self, validated_data):
+        validated_data.pop("carrier_name", None)
+        return super().create(validated_data)
+
+    def update(self, instance, validated_data):
+        name = validated_data.pop("carrier_name", None)
+        profile = super().update(instance, validated_data)
+        if name:
+            owner = profile.owner
+            owner.name = name
+            owner.save(update_fields=["name"])
+        return profile
 
 
 class ShipmentSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerializer):

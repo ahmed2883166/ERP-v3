@@ -3,7 +3,10 @@ from rest_framework.routers import DefaultRouter
 
 from .views import (
     CustodyAdvanceRefundViewSet,
+    CenterViewSet,
     CityViewSet,
+    GovernorateViewSet,
+    LocationTreeView,
     CommissionTypeViewSet,
     DriverCustodyViewSet,
     DriverViewSet,
@@ -34,6 +37,8 @@ from .views import (
 
 router = DefaultRouter()
 router.register("cities", CityViewSet)
+router.register("governorates", GovernorateViewSet)
+router.register("centers", CenterViewSet)
 router.register("vehicles", VehicleViewSet)
 router.register("drivers", DriverViewSet)
 router.register("shipments", ShipmentViewSet)
@@ -57,6 +62,7 @@ router.register("invoice-adjustment-items", TransportInvoiceAdjustmentItemViewSe
 router.register("invoice-adjustments", TransportInvoiceAdjustmentViewSet, basename="invoice-adjustment")
 
 urlpatterns = [
+    path("locations/tree/", LocationTreeView.as_view(), name="logistics-location-tree"),
     path("reports/", LogisticsReportsView.as_view()),
     path("reports/unbilled/", LogisticsUnbilledRevenueView.as_view(), name="logistics-unbilled"),
     path("reports/trip-profitability/", TripProfitabilityView.as_view(), name="logistics-trip-profitability"),

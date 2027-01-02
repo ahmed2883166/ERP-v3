@@ -217,6 +217,8 @@ const ServiceOrdersPage = lazy(() => import("./pages/services").then((m) => ({ d
 const ServiceReportsPage = lazy(() => import("./pages/services").then((m) => ({ default: m.ServiceReportsPage })));
 const ShipmentsPage = lazy(() => import("./pages/logistics/shipments").then((m) => ({ default: m.ShipmentsPage })));
 const CitiesPage = lazy(() => import("./pages/logistics/cities").then((m) => ({ default: m.CitiesPage })));
+const SitesPage = lazy(() => import("./pages/logistics/sites").then((m) => ({ default: m.SitesPage })));
+const CarriersPage = lazy(() => import("./pages/logistics/carriers").then((m) => ({ default: m.CarriersPage })));
 const CartradeVehiclesPage = lazy(() =>
   import("./pages/cartrade").then((m) => ({ default: m.CartradeVehiclesPage })),
 );
@@ -1618,6 +1620,8 @@ export default function App() {
                   <Route path="/logistics/reports" element={<LogisticsReportsPage />} />
                   <Route path="/logistics/shipments" element={<ShipmentsPage />} />
                   <Route path="/logistics/cities" element={<CitiesPage />} />
+                  <Route path="/logistics/sites" element={<SitesPage />} />
+                  <Route path="/logistics/carriers" element={<CarriersPage />} />
                   <Route path="/logistics/owners" element={<OwnerProfilesPage />} />
                   <Route path="/logistics/trips" element={<TripsPage />} />
                   <Route path="/logistics/trip-profitability" element={<TripProfitabilityPage />} />

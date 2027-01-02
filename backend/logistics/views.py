@@ -7,6 +7,7 @@ import os
 from core.document_guards import assert_not_treasury_linked
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db.models import Prefetch, Q
+from django.db.models.deletion import ProtectedError
 from django.http import FileResponse
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
@@ -36,10 +37,12 @@ from treasury.models import TreasuryAccount
 
 from .models import (
     CustodyAdvanceRefund,
+    Center,
     City,
     CommissionType,
     Driver,
     DriverCustody,
+    Governorate,
     InsuranceRelease,
     OwnerAdvance,
     OwnerAgreement,
@@ -60,8 +63,10 @@ from .models import (
 )
 from .serializers import (
     CustodyAdvanceRefundSerializer,
+    CenterSerializer,
     CitySerializer,
     CommissionTypeSerializer,
+    GovernorateSerializer,
     DriverCustodySerializer,
     DriverSerializer,
     InsuranceReleaseSerializer,
@@ -167,17 +172,127 @@ class CityViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     """قائمة أسماء البلاد — مصدر «من/إلى» في كل شاشات النقل.
 
     البلد الواحد مرة واحدة لكل شركة: التكرار (ولو بفرق مسافة أو حالة
-    حرف أو همزة) يُرفض 400 برسالة عربية من المسلسل.
+    حرف أو همزة) يُرفض 400 برسالة عربية من المسلسل. البلد يتبع مركزًا في
+    شجرة المواقع، ويُرشَّح بـ?center= من شاشة الشجرة.
     """
 
-    queryset = City.objects.all()
+    queryset = City.objects.select_related("center", "center__governorate").all()
     serializer_class = CitySerializer
+    permission_map = BASE
+    filter_backends = [SearchFilter]
+    search_fields = ["name"]
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        center = self.request.query_params.get("center")
+        return qs.filter(center_id=center) if center else qs
+
+    def perform_create(self, serializer):
+        serializer.save(company=self.get_company())
+
+    def destroy(self, request, *args, **kwargs):
+        """البلد المستخدم في مستند لا يُحذف — رسالة عربية بدل 500."""
+        city = self.get_object()
+        try:
+            return super().destroy(request, *args, **kwargs)
+        except ProtectedError:
+            raise DRFValidationError(
+                {"detail": f"البلد «{city.name}» مستخدم في شحنات أو بوالص أو أسعار خطوط — لا يُحذف."}
+            ) from None
+
+
+class GovernorateViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+    """المحافظات — المستوى الأول في شجرة المواقع."""
+
+    queryset = Governorate.objects.all()
+    serializer_class = GovernorateSerializer
     permission_map = BASE
     filter_backends = [SearchFilter]
     search_fields = ["name"]
 
     def perform_create(self, serializer):
         serializer.save(company=self.get_company())
+
+    def destroy(self, request, *args, **kwargs):
+        """محافظة عليها مراكز لا تُحذف — تُحذف مراكزها أولًا صريحًا."""
+        governorate = self.get_object()
+        count = governorate.centers.count()
+        if count:
+            raise DRFValidationError(
+                {"detail": f"المحافظة «{governorate.name}» عليها {count} مركز — احذف مراكزها أولًا."}
+            )
+        return super().destroy(request, *args, **kwargs)
+
+
+class CenterViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+    """المراكز — المستوى الثاني، تابعة لمحافظة، وتُرشَّح بـ?governorate=."""
+
+    queryset = Center.objects.select_related("governorate").all()
+    serializer_class = CenterSerializer
+    permission_map = BASE
+    filter_backends = [SearchFilter]
+    search_fields = ["name", "governorate__name"]
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        governorate = self.request.query_params.get("governorate")
+        return qs.filter(governorate_id=governorate) if governorate else qs
+
+    def perform_create(self, serializer):
+        serializer.save(company=self.get_company())
+
+    def destroy(self, request, *args, **kwargs):
+        """مركز عليه بلاد لا يُحذف — البلاد تُنقل أو تُحذف أولًا."""
+        center = self.get_object()
+        count = center.cities.count()
+        if count:
+            raise DRFValidationError(
+                {"detail": f"المركز «{center.name}» عليه {count} بلد — احذف بلاده أو انقلها أولًا."}
+            )
+        return super().destroy(request, *args, **kwargs)
+
+
+class LocationTreeView(CompanyScopedMixin, APIView):
+    """شجرة المواقع: محافظة ← مركز ← بلد في رد واحد.
+
+    البلدان القديمة (بلا مركز) تُعاد في ``unassigned_cities`` فلا تختفي
+    من الشجرة — الشاشة تعرضها في مجموعة «بلاد بلا مركز».
+    """
+
+    permission_map = {"get": READ}
+
+    def get(self, request):
+        company = self.get_company()
+        centers = Center.objects.filter(company=company).order_by("name")
+        cities = City.objects.filter(company=company).order_by("name")
+        by_center = {}
+        unassigned = []
+        for city in cities:
+            row = {"id": city.id, "name": city.name, "is_active": city.is_active}
+            if city.center_id:
+                by_center.setdefault(city.center_id, []).append(row)
+            else:
+                unassigned.append(row)
+        by_governorate = {}
+        for center in centers:
+            by_governorate.setdefault(center.governorate_id, []).append(
+                {
+                    "id": center.id,
+                    "name": center.name,
+                    "is_active": center.is_active,
+                    "cities": by_center.get(center.id, []),
+                }
+            )
+        governorates = [
+            {
+                "id": gov.id,
+                "name": gov.name,
+                "is_active": gov.is_active,
+                "centers": by_governorate.get(gov.id, []),
+            }
+            for gov in Governorate.objects.filter(company=company).order_by("name")
+        ]
+        return Response({"governorates": governorates, "unassigned_cities": unassigned})
 
 
 class VehicleViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet):
@@ -196,6 +311,33 @@ class VehicleViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSe
         # فرع المستند إلزامي: مركبة بلا فرع تظهر في كل الفروع.
         fill_branch(serializer, self)
         serializer.save(company=self.get_company())
+
+    def destroy(self, request, *args, **kwargs):
+        """حذف العربية مسموح بشرط ألا يكون عليها حركة واحدة.
+
+        العربية التي عليها بوالص أو رحلات أو مصروفات رحلات تبقى في السجل
+        التاريخي، فتُعلَّم «غير مفعّلة» بدل حذفها — والحكم هنا على الخادم
+        لا على الشاشة وحدها، لأن كل مسارات الحذف تمر من هنا.
+        """
+        vehicle = self.get_object()
+        counts = vehicle.movement_counts()
+        if any(counts.values()):
+            labels = {"waybills": "بوالص", "trips": "رحلات", "trip_expenses": "مصروفات رحلات"}
+            parts = "، ".join(f"{labels.get(key, key)}: {value}" for key, value in counts.items() if value)
+            raise DRFValidationError(
+                {
+                    "detail": (
+                        f"العربية «{vehicle.plate_number}» عليها حركات ({parts}) — "
+                        "لا تُحذف. علّمها «غير مفعّلة» بدل الحذف."
+                    )
+                }
+            )
+        try:
+            return super().destroy(request, *args, **kwargs)
+        except ProtectedError:
+            raise DRFValidationError(
+                {"detail": f"العربية «{vehicle.plate_number}» مستخدمة في مستندات أخرى — علّمها «غير مفعّلة» بدل الحذف."}
+            ) from None
 
 
 class DriverViewSet(CompanyScopedMixin, BranchScopedMixin, viewsets.ModelViewSet):
@@ -283,7 +425,9 @@ class OwnerProfileViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     الوحيد في النظام (Company.Country) عبر إجراء countries أدناه.
     """
 
-    queryset = OwnerProfile.objects.select_related("owner").prefetch_related("owner__vehicles").all()
+    queryset = OwnerProfile.objects.select_related(
+        "owner", "center", "center__governorate", "city", "city__center", "city__center__governorate"
+    ).prefetch_related("owner__vehicles").all()
     serializer_class = OwnerProfileSerializer
     permission_map = {**BASE, "countries": READ}
     filter_backends = [SearchFilter]

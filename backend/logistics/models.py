@@ -33,6 +33,16 @@ class City(models.Model):
         verbose_name="الشركة",
         related_name="cities",
     )
+    # المركز الأب في شجرة المواقع. يبقى NULL للبلاد القديمة التي أُنشئت قبل
+    # الشجرة — فلا تُفقد بيانات قائمة ولا يُنسب بلد إلى مركز بالتخمين.
+    center = models.ForeignKey(
+        "logistics.Center",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="المركز",
+        related_name="cities",
+    )
     name = models.CharField("اسم البلد", max_length=128)
     normalized_name = models.CharField("الاسم المطبَّع", max_length=128, editable=False)
     is_active = models.BooleanField("نشط", default=True)
@@ -46,6 +56,93 @@ class City(models.Model):
             models.UniqueConstraint(
                 fields=["company", "normalized_name"],
                 name="uniq_city_company_normalized",
+            ),
+        ]
+
+    def __str__(self):
+        return self.name
+
+    def save(self, *args, **kwargs):
+        self.name = clean_city_name(self.name)
+        self.normalized_name = normalize_city_name(self.name)
+        if kwargs.get("update_fields") is not None:
+            kwargs["update_fields"] = set(kwargs["update_fields"]) | {"name", "normalized_name"}
+        super().save(*args, **kwargs)
+
+
+class Governorate(models.Model):
+    """محافظة في قائمة الشركة — المستوى الأول في شجرة المواقع.
+
+    الاسم يُطبَّع بنفس قواعد البلد (مسافات، همزات أ/إ/آ، تاء مربوطة/هاء،
+    تشكيل، حالة أحرف) ويُقيَّد تفرّده على (الشركة، الاسم المطبَّع): لا تدخل
+    محافظتان بكتابتين.
+    """
+
+    company = models.ForeignKey(
+        "core.Company",
+        on_delete=models.CASCADE,
+        verbose_name="الشركة",
+        related_name="governorates",
+    )
+    name = models.CharField("اسم المحافظة", max_length=128)
+    normalized_name = models.CharField("الاسم المطبَّع", max_length=128, editable=False)
+    is_active = models.BooleanField("نشط", default=True)
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "محافظة"
+        verbose_name_plural = "المحافظات"
+        ordering = ["name"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["company", "normalized_name"],
+                name="uniq_governorate_company_normalized",
+            ),
+        ]
+
+    def __str__(self):
+        return self.name
+
+    def save(self, *args, **kwargs):
+        self.name = clean_city_name(self.name)
+        self.normalized_name = normalize_city_name(self.name)
+        if kwargs.get("update_fields") is not None:
+            kwargs["update_fields"] = set(kwargs["update_fields"]) | {"name", "normalized_name"}
+        super().save(*args, **kwargs)
+
+
+class Center(models.Model):
+    """مركز تابع لمحافظة — المستوى الثاني في شجرة المواقع.
+
+    التفرّد على (الشركة، المحافظة، الاسم المطبَّع): مركزان بنفس الاسم في
+    محافظتين مختلفتين مسموحان، ومركز واحد بنفس الاسم في المحافظة نفسها مرفوض.
+    """
+
+    company = models.ForeignKey(
+        "core.Company",
+        on_delete=models.CASCADE,
+        verbose_name="الشركة",
+        related_name="centers",
+    )
+    governorate = models.ForeignKey(
+        "logistics.Governorate",
+        on_delete=models.CASCADE,
+        verbose_name="المحافظة",
+        related_name="centers",
+    )
+    name = models.CharField("اسم المركز", max_length=128)
+    normalized_name = models.CharField("الاسم المطبَّع", max_length=128, editable=False)
+    is_active = models.BooleanField("نشط", default=True)
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "مركز"
+        verbose_name_plural = "المراكز"
+        ordering = ["governorate__name", "name"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["company", "governorate", "normalized_name"],
+                name="uniq_center_governorate_normalized",
             ),
         ]
 
@@ -123,6 +220,18 @@ class Vehicle(NumberedDocumentMixin, models.Model):
 
     def __str__(self):
         return self.plate_number
+
+    # الحركات التي تُثبت أن العربية اشتغلت فعلًا: رحلات، مصروفات رحلات،
+    # بوالص. العربية التي عليها واحدة منها لا تُحذف من جدول صاحبها —
+    # تُعلَّم «غير مفعّلة» فقط، حتى يبقى المستند القديم قارئًا لعربيته.
+    MOVEMENT_RELATIONS = ("trips", "trip_expenses", "waybills")
+
+    def movement_counts(self):
+        return {name: getattr(self, name).count() for name in self.MOVEMENT_RELATIONS}
+
+    @property
+    def has_movements(self):
+        return any(getattr(self, name).exists() for name in self.MOVEMENT_RELATIONS)
 
 
 class Driver(NumberedDocumentMixin, models.Model):
@@ -492,15 +601,36 @@ class OwnerProfile(models.Model):
         related_name="logistics_profile",
     )
     country = models.CharField("البلد", max_length=2, choices=Company.Country.choices, blank=True)
+    # موقع الناقل في شجرة المواقع: مركز أو بلد (واحد منهما فقط، لا الاثنان).
+    # البلد يُخزَّن كـFK على City حين يُختار بلد بعينه، والمركز حين يُختار
+    # مركز — فلا يُعاد كتابة اسم الموقع نصًا حرًا في ملف الناقل.
+    center = models.ForeignKey(
+        "logistics.Center",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="المركز",
+        related_name="owner_profiles",
+    )
+    city = models.ForeignKey(
+        City,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="البلد",
+        related_name="owner_profiles",
+    )
 
     class Membership(models.TextChoices):
         MEMBER = "MEMBER", "عضو"
         NON_MEMBER = "NON_MEMBER", "غير عضو"
+        CONTRACTOR = "CONTRACTOR", "مقاول"
+        ASSOCIATION = "ASSOCIATION", "جمعية"
 
     # العضوية وصف ثابت على الطرف لا على البوليصة: البوليصة تقرأ النسبة منه
     # وتنسخها على نفسها وقت الحفظ، فلا يغيّر تعديل النسبة لاحقًا مستندًا صادرًا.
     membership_type = models.CharField(
-        "نوع العضوية", max_length=10, choices=Membership.choices, default=Membership.NON_MEMBER
+        "نوع العضوية", max_length=16, choices=Membership.choices, default=Membership.NON_MEMBER
     )
     membership_number = models.CharField("رقم العضوية", max_length=50, blank=True)
     membership_date = models.DateField("تاريخ العضوية", null=True, blank=True)
@@ -534,6 +664,20 @@ class OwnerProfile(models.Model):
     def is_frozen_on(self, day):
         """تاريخ التجميد سقف: أي مستند بتاريخ لاحق له مرفوض."""
         return bool(self.freeze_date and day and day > self.freeze_date)
+
+    @property
+    def location_label(self):
+        """موقع الناقل كما يظهر في الشاشة: البلد ثم المركز ثم المحافظة."""
+        if self.city_id:
+            parts = [self.city.name]
+            center = self.city.center
+            if center is not None:
+                parts.append(center.name)
+                parts.append(center.governorate.name)
+            return " — ".join(parts)
+        if self.center_id:
+            return f"{self.center.name} — {self.center.governorate.name}"
+        return ""
 
     def __str__(self):
         return str(self.owner)

@@ -585,3 +585,42 @@
   font-weight: 700;
 }
 .doc-hero-status { color: var(--doc-hero-text); }
+
+/* ============================================================
+   شجرة المواقع (المحافظات ← المراكز ← البلاد)
+   ============================================================ */
+.tree-wrap { overflow-x: auto; }
+.tree-table { table-layout: auto; }
+.tree-table th, .tree-table td { vertical-align: middle; }
+.tree-table .tree-count-col { width: 9rem; white-space: nowrap; color: var(--muted, #6b7280); }
+.tree-table .tree-actions-col { width: 1%; white-space: nowrap; }
+.tree-toggle {
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  font-size: 0.9rem;
+  line-height: 1;
+  padding: 0 0.35rem 0 0;
+  color: var(--muted, #6b7280);
+}
+.tree-indent { display: inline-block; width: 1.35rem; }
+.tree-indent--two { width: 2.7rem; }
+.tree-name { display: inline-block; }
+.tree-name--governorate { font-weight: 700; }
+.tree-name--center { font-weight: 600; }
+.tree-name--city { color: var(--muted, #4b5563); }
+.tree-row--governorate > td { background: var(--surface-2, #f8fafc); }
+.tree-row--orphans > td { background: var(--surface-2, #f8fafc); padding-top: 0.75rem; }
+.tree-row--center > td { background: transparent; }
+.tree-actions { display: inline-flex; gap: 0.35rem; flex-wrap: nowrap; }
+.tree-edit { display: inline-flex; gap: 0.4rem; align-items: center; }
+.tree-edit input { min-width: 12rem; }
+.tree-add-row > td { background: var(--accent-soft, #eef2ff); }
+
+/* جدول عربيات الناقل */
+.carrier-vehicles { margin-top: 0.75rem; }
+.carrier-vehicles-head { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; margin-bottom: 0.35rem; }
+.carrier-vehicles-table { max-width: 34rem; }
+.carrier-vehicles-table input { width: 100%; }
+.carrier-vehicles-table .col-status { width: 8rem; }
+.carrier-vehicles-table .col-actions { width: 1%; white-space: nowrap; }

@@ -11,6 +11,8 @@ MODULE_META = {
     "menus": [
         {"key": "waybills", "label_ar": "البوالص", "path": "/logistics/waybills", "icon": "package"},
         {"key": "shipments", "label_ar": "الشحنات", "path": "/logistics/shipments", "icon": "package"},
+        {"key": "sites", "label_ar": "المحافظات", "path": "/logistics/sites", "icon": "route"},
+        {"key": "carriers", "label_ar": "الناقلين", "path": "/logistics/carriers", "icon": "truck"},
         {"key": "cities", "label_ar": "مدن خطوط السير", "path": "/logistics/cities", "icon": "route"},
         {"key": "owners", "label_ar": "أصحاب العربيات", "path": "/logistics/owners", "icon": "truck"},
         {"key": "route_prices", "label_ar": "أسعار خطوط السير", "path": "/logistics/route-prices", "icon": "route"},

@@ -242,7 +242,15 @@ def _partner_rows(company, partner_type: str, branch_id=None) -> dict:
     الكشف يأتي من `reports.services.partner_statement` — نفس دالة شاشة
     الكشف، فلا يظهر فرق بين ما يراه المحاسب في الشاشة وما يقيسه الفحص.
     تعذّر كشف طرف واحد لا يُسقط الفحص: يُذكر في `warnings`.
+
+    نسبة السطور للطرف: السطر يحمل طرفه (`customer_id`/`supplier_id`)، وسطور
+    إيصالات التحصيل/الدفعات/الاسترداد على حساب المراقبة تُرحَّل بلا طرف.
+    فما لم يكن على السطر يُنسب من الكشف نفسه: كشف كل طرف يعرض قيوده
+    (`journal_entry_id`)، فالقيد اللي ظاهر في كشف طرف واحد يُنسب له. اللي
+    يفضل بلا نسبة يظهر في صف واحد «غير منسوب» بإجماليه، **ولا تُعرض فروق
+    لأي طرف** في وجوده: الفرق ساعتها مش إثبات خطأ على طرف بعينه.
     """
+    from core.models import Branch
     from partners.models import Customer, Supplier
     from reports.services import partner_statement
 
@@ -265,37 +273,64 @@ def _partner_rows(company, partner_type: str, branch_id=None) -> dict:
     if branch_id:
         lines = lines.filter(branch_line_q(branch_id))
     partner_field = "supplier_id" if partner_type == "supplier" else "customer_id"
+
+    warnings = []
+    branch = Branch.objects.filter(pk=branch_id).first() if branch_id else None
+    today = timezone.localdate()
+
+    # ١) كشوف الأطراف أولًا: منها تُقرأ نسبة القيود بلا طرف.
+    statements: dict[int, dict] = {}
+    statement_errors: dict[int, str] = {}
+    entry_partners: dict[int, set[int]] = defaultdict(set)
+    partners = list(model.objects.filter(company=company).order_by("name"))
+    for partner in partners:
+        try:
+            payload = partner_statement(company, partner_type, partner, None, today, branch)
+        except Exception as exc:  # noqa: BLE001 — طرف واحد لا يُسقط الفحص
+            statement_errors[partner.pk] = f"{type(exc).__name__}: {exc}"
+            warnings.append(f"تعذّر كشف «{partner.name}» (#{partner.pk}): {statement_errors[partner.pk]}")
+            continue
+        statements[partner.pk] = payload
+        for line in list(payload.get("lines") or []) + list(payload.get("advance_lines") or []):
+            entry_id = line.get("journal_entry_id")
+            if entry_id:
+                entry_partners[int(entry_id)].add(partner.pk)
+
+    # ٢) الأرصدة: طرف السطر إن وُجد، وإلا الطرف الوحيد اللي كشفه يعرض القيد.
     ledger = defaultdict(Decimal)
-    untagged = Decimal("0")
-    for row in lines.values(partner_field).annotate(debit=Sum("debit"), credit=Sum("credit")):
+    unattributed = Decimal("0")
+    ambiguous_entries = 0
+    for row in lines.values("entry_id", partner_field).annotate(debit=Sum("debit"), credit=Sum("credit")):
         amount = ((row["debit"] or Decimal("0")) - (row["credit"] or Decimal("0"))) * sign
         partner_pk = row[partner_field]
         if partner_pk is None:
-            untagged += amount
+            candidates = entry_partners.get(row["entry_id"]) or set()
+            if len(candidates) == 1:
+                partner_pk = next(iter(candidates))
+            elif len(candidates) > 1:
+                ambiguous_entries += 1
+        if partner_pk is None:
+            unattributed += amount
         else:
             ledger[partner_pk] += amount
 
-    warnings = []
-    if untagged != 0:
+    unattributed = unattributed.quantize(CENT, rounding=ROUND_HALF_UP)
+    if unattributed != 0:
         warnings.append(
-            f"سطور على حساب {code} بلا طرف: {_money(untagged)} — تُفسّر فرقًا بين إجمالي الحساب ومجموع الأطراف."
+            f"سطور على حساب {code} بلا طرف بعد النسبة من الكشوف: {_money(unattributed)} — "
+            "تظهر في صف «غير منسوب»، ولا تُعرض فروق للأطراف في وجودها."
         )
+    if ambiguous_entries:
+        warnings.append(f"{ambiguous_entries} قيدًا على حساب {code} ظاهر في كشف أكثر من طرف — عُومل كغير منسوب.")
 
-    from core.models import Branch
-
-    branch = Branch.objects.filter(pk=branch_id).first() if branch_id else None
-    partners = model.objects.filter(company=company)
+    # ٣) المقارنة. وجود رصيد غير منسوب يوقف الحكم على الأطراف: الفرق ساعتها
+    #    قد يكون من السطور غير المنسوبة لا من الطرف.
     rows = []
-    today = timezone.localdate()
-    for partner in partners.order_by("name").iterator():
+    for partner in partners:
         statement_balance = Decimal("0")
-        statement_error = ""
-        try:
-            payload = partner_statement(company, partner_type, partner, None, today, branch)
-            statement_balance = Decimal(payload["closing_balance"])
-        except Exception as exc:  # noqa: BLE001 — طرف واحد لا يُسقط الفحص
-            statement_error = f"{type(exc).__name__}: {exc}"
-            warnings.append(f"تعذّر كشف «{partner.name}» (#{partner.pk}): {statement_error}")
+        statement_error = statement_errors.get(partner.pk, "")
+        if partner.pk in statements:
+            statement_balance = Decimal(statements[partner.pk]["closing_balance"])
         ledger_balance = ledger.get(partner.pk, Decimal("0")).quantize(CENT, rounding=ROUND_HALF_UP)
         statement_balance = statement_balance.quantize(CENT, rounding=ROUND_HALF_UP)
         difference = (statement_balance - ledger_balance).quantize(CENT, rounding=ROUND_HALF_UP)
@@ -309,8 +344,21 @@ def _partner_rows(company, partner_type: str, branch_id=None) -> dict:
                 "statement_balance": _money(statement_balance),
                 "gl_balance": _money(ledger_balance),
                 "difference": _money(difference),
-                "needs_review": bool(difference or statement_error),
+                "needs_review": bool(difference or statement_error) and unattributed == 0,
                 "error": statement_error,
+            }
+        )
+    if unattributed != 0:
+        rows.append(
+            {
+                "partner_id": None,
+                "partner_name": "غير منسوب",
+                "account_code": code,
+                "statement_balance": "0.00",
+                "gl_balance": _money(unattributed),
+                "difference": _money(unattributed),
+                "needs_review": True,
+                "error": "",
             }
         )
     return _result(check, rows, warnings=warnings)

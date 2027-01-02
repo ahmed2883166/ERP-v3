@@ -9,6 +9,7 @@ import { EmptyState } from "../../components/EmptyState";
 import { ReportEmpty } from "../../components/ReportEmpty";
 import { ReportPrint } from "../../components/ReportPrint";
 import { ReportToolbar } from "../../components/ReportToolbar";
+import { hireDateOf, serialMap, sortByHireDate } from "../hr/employeeTable";
 import { DateInput } from "../../components/DateInput";
 import { Button } from "../../components/Button";
 import { fmtPeriodArLong } from "../../datesAr";
@@ -99,6 +100,13 @@ export default function BonusReportPage() {
 
   const rep = useLoad<BonusData>(() => apiGet<BonusData>(`/reports/bonus-report/?${query}`), [query]);
   const report = rep.data;
+  const hireById = new Map<number, string>();
+  (employees.data ?? []).forEach((emp) => hireById.set(emp.id, hireDateOf(emp)));
+  const sortedBonusRows = sortByHireDate(
+    report?.rows ?? [],
+    (row) => hireById.get(row.employee_id) ?? "",
+  );
+  const bonusSerials = serialMap(sortedBonusRows, (row) => `${row.run_id}-${row.employee_id}`);
 
   return (
     <div>
@@ -193,32 +201,11 @@ export default function BonusReportPage() {
             {report.branch_name && <p className="muted small">الفرع: {report.branch_name}</p>}
             <DataTable
               columns={[
-                {
-                  key: "employee",
-                  header: "الموظف",
-                  emphasis: "name",
-                  wrap: true,
-                  render: (r) => (
-                    <span>
-                      {r.employee_name}
-                      <span className="muted small" style={{ display: "block" }}>
-                        {r.employee_code}
-                      </span>
-                    </span>
-                  ),
-                },
-                { key: "calculation_label", header: "النوع" },
-                {
-                  key: "basic",
-                  header: "الأساس",
-                  numeric: true,
-                  render: (r) => (r.basic ? fmtMoney(r.basic) : "—"),
-                },
-                { key: "amount", header: "المبلغ", numeric: true, emphasis: "total", render: (r) => fmtMoney(r.amount) },
-                { key: "run_title", header: "الدورة" },
-                { key: "run_status_label", header: "الحالة" },
+                { key: "serial", header: "#", className: "nowrap", render: (r) => bonusSerials.get(`${r.run_id}-${r.employee_id}`) ?? "" },
+                { key: "employee", header: "اسم الموظف", emphasis: "name", wrap: true, render: (r) => r.employee_name },
+                { key: "amount", header: "الحافز", numeric: true, emphasis: "total", render: (r) => fmtMoney(r.amount) },
               ]}
-              rows={report.rows}
+              rows={sortedBonusRows}
               rowKey={(r) => `${r.run_id}-${r.employee_id}`}
               searchable={false}
               tableClassName="table--mobile-cards"
@@ -232,12 +219,9 @@ export default function BonusReportPage() {
                 </div>
               )}
               footer={[
+                "",
                 `الإجمالي (${report.totals.employee_count} موظف · ${report.totals.run_count} دورة)`,
-                "",
-                "",
                 fmtMoney(report.totals.amount),
-                "",
-                "",
               ]}
             />
             <p className="muted small">{report.basis_note}</p>
@@ -252,24 +236,16 @@ export default function BonusReportPage() {
           note={report.basis_note}
           sections={[
             {
-              columns: ["الكود", "الموظف", "النوع", "الأساس", "المبلغ", "الدورة", "الحالة"],
-              rows: report.rows.map((r) => [
-                r.employee_code,
+              columns: ["م", "اسم الموظف", "الحافز"],
+              rows: sortedBonusRows.map((r, index) => [
+                String(index + 1),
                 r.employee_name,
-                r.calculation_label,
-                r.basic ? fmtMoney(r.basic) : "—",
                 fmtMoney(r.amount),
-                r.run_title,
-                r.run_status_label,
               ]),
               totalRow: [
                 "",
                 `الإجمالي (${report.totals.employee_count} موظف)`,
-                "",
-                "",
                 fmtMoney(report.totals.amount),
-                "",
-                "",
               ],
             },
           ]}

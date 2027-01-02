@@ -15,6 +15,7 @@ import {
 import { useAuth } from "../../auth";
 import { AttachmentsCard } from "../../components/Attachments";
 import { ListFilters, useDebouncedValue } from "../../components/ListFilters";
+import { ExtraOptions } from "../../components/ExtraOptions";
 import {
   Card,
   DataTable,
@@ -607,10 +608,6 @@ export function ServiceContractsPage() {
               <input value={form.service_type} onChange={(e) => setF("service_type", e.target.value)} />
             </label>
             <label className="field">
-              <span>التصنيف</span>
-              <input value={form.category} onChange={(e) => setF("category", e.target.value)} />
-            </label>
-            <label className="field">
               <span>طريقة الفوترة</span>
               <select value={form.billing_mode} onChange={(e) => setF("billing_mode", e.target.value)}>
                 <option value="ONE_OFF">مرة واحدة / حسب أوامر الشغل</option>
@@ -684,6 +681,14 @@ export function ServiceContractsPage() {
                 <input type="number" min="1" max="28" value={form.billing_day} onChange={(e) => setF("billing_day", e.target.value)} />
               </label>
             )}
+            {/* خيارات إضافية (قرار ٢ يناير): التصنيف والوصف والملاحظات ويوم
+                الفوترة ثانوية. أسعار العقد والضريبة والخصم من المنبع والعملة
+                والتواريخ تفضل ظاهرة دايمًا لأنها بتحرك الفاتورة. */}
+            <ExtraOptions label="خيارات إضافية (تصنيف · وصف · ملاحظات)">
+              <label className="field">
+              <span>التصنيف</span>
+              <input value={form.category} onChange={(e) => setF("category", e.target.value)} />
+            </label>
             <label className="field">
               <span>الوصف</span>
               <textarea value={form.description} onChange={(e) => setF("description", e.target.value)} />
@@ -692,6 +697,7 @@ export function ServiceContractsPage() {
               <span>ملاحظات</span>
               <textarea value={form.notes} onChange={(e) => setF("notes", e.target.value)} />
             </label>
+            </ExtraOptions>
             <div className="form-actions">
               <Button variant="primary" type="submit" disabled={saving}>
                 {saving ? "جارٍ الحفظ…" : editing ? "حفظ التعديل" : "إنشاء العقد"}

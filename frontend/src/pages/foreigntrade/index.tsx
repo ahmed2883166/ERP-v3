@@ -50,6 +50,7 @@ import {
 import { fmtDateDMY } from "../../dates";
 import { usePermissions } from "../../permissions";
 import { SearchSelect } from "../../components/SearchSelect";
+import { ExtraOptions } from "../../components/ExtraOptions";
 
 interface TradeShipment {
   id: number;
@@ -542,6 +543,44 @@ export function TradeShipmentFormPage() {
               }))}
             />
           </label>
+          {/* خيارات إضافية (قرار ٢ يناير): مرجع الشحنة وبلد المنشأ والميناء
+              والبوليصة وتواريخ الشحن/الوصول والملاحظات ثانوية — الاتجاه
+              والمورّد وسعر الصرف وتوزيع التكلفة ومخزن الاستلام هي الأساسي. */}
+          <label className="field">
+            <span>سعر الصرف *</span>
+            <input
+              type="number"
+              step="0.000001"
+              min="0.000001"
+              value={state.exchange_rate}
+              onChange={(e) => set("exchange_rate", e.target.value)}
+            />
+          </label>
+          <label className="field">
+            <span>توزيع التكلفة</span>
+            <select
+              value={state.allocation_method}
+              onChange={(e) => set("allocation_method", e.target.value)}
+            >
+              {ALLOCATION_METHODS.map((method) => (
+                <option key={method.value} value={method.value}>
+                  {method.label}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="field">
+            <span>مخزن الاستلام</span>
+            <select value={state.warehouse} onChange={(e) => set("warehouse", e.target.value)}>
+              <option value="">— المخزن الافتراضي للفرع —</option>
+              {(warehouses.data ?? []).map((warehouse) => (
+                <option key={warehouse.id} value={String(warehouse.id)}>
+                  {warehouse.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <ExtraOptions label="خيارات إضافية (بيانات الشحنة والمستندات)">
           <label className="field">
             <span>مرجع الشحنة</span>
             <input value={state.reference} onChange={(e) => set("reference", e.target.value)} />
@@ -579,43 +618,10 @@ export function TradeShipmentFormPage() {
             <DateInput value={state.arrival_date} onChange={(value) => set("arrival_date", value)} />
           </label>
           <label className="field">
-            <span>سعر الصرف *</span>
-            <input
-              type="number"
-              step="0.000001"
-              min="0.000001"
-              value={state.exchange_rate}
-              onChange={(e) => set("exchange_rate", e.target.value)}
-            />
-          </label>
-          <label className="field">
-            <span>توزيع التكلفة</span>
-            <select
-              value={state.allocation_method}
-              onChange={(e) => set("allocation_method", e.target.value)}
-            >
-              {ALLOCATION_METHODS.map((method) => (
-                <option key={method.value} value={method.value}>
-                  {method.label}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="field">
-            <span>مخزن الاستلام</span>
-            <select value={state.warehouse} onChange={(e) => set("warehouse", e.target.value)}>
-              <option value="">— المخزن الافتراضي للفرع —</option>
-              {(warehouses.data ?? []).map((warehouse) => (
-                <option key={warehouse.id} value={String(warehouse.id)}>
-                  {warehouse.name}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="field">
             <span>ملاحظات</span>
             <textarea rows={3} value={state.notes} onChange={(e) => set("notes", e.target.value)} />
           </label>
+          </ExtraOptions>
           <div className="form-actions">
             <Button type="submit" disabled={saving}>
               {saving ? "جارٍ الحفظ…" : "حفظ"}

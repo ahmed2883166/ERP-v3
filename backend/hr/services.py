@@ -4212,7 +4212,10 @@ def resolve_component_application_employees(
             raise ValidationError({"department": "اختر الإدارة لنطاق «إدارة محددة»."})
         employees = employees.filter(department=department)
     elif scope == ComponentApplication.Scope.LIST:
-        ids = [emp.pk for emp in listed] if listed else []
+        # القائمة قد تصل وفيها الموظف نفسه مرتين (اختيار مكرر في الشاشة).
+        # التكرار يُزال هنا مرة واحدة، فلا يُنشأ إسنادان للموظف نفسه من
+        # تطبيق واحد فيُحتسب البند مرتين في المرتب.
+        ids = list(dict.fromkeys(emp.pk for emp in listed)) if listed else []
         if not ids:
             raise ValidationError({"employees": "اختر موظفًا واحدًا على الأقل."})
         employees = employees.filter(pk__in=ids)
@@ -4741,7 +4744,12 @@ def apply_component_application(
     separate = component.payout_mode == "separate"
     # الكشف المنفصل لا يُنشئ إسنادًا: لا يظهر في الدورة ولا تدخله تأمينات
     # أو ضريبة مرتبات. الصرف بمستند خزينة/بنك على حساب مصروف البند.
+    # حارس أخير ضد التكرار: صف واحد لكل موظف مهما جاءت به المعاينة.
+    created_employees = set()
     for row in [] if separate else preview["rows"]:
+        if row["employee"] in created_employees:
+            continue
+        created_employees.add(row["employee"])
         EmployeeComponent.objects.create(
             employee_id=row["employee"],
             component=component,

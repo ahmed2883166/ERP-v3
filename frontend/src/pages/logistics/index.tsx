@@ -214,10 +214,10 @@ function InvoiceAdjustmentItemsCard({ companyId, customers }: { companyId: numbe
 function WaybillFields({ form, setForm, common }: { form: Row; setForm: (next: Row) => void; common: ReturnType<typeof useCommon> }) {
   return <>
     <Select label="الشركة المشحون لها" required value={form.shipper} onChange={(v)=>setForm({...form,shipper:v})} options={common.customers.data ?? []} />
-    <SearchSelect label="صاحب العربية" required value={form.owner} onChange={(v)=>setForm({...form,owner:v,vehicle:"",driver:""})} options={(common.suppliers.data ?? []).map((o)=>({value:String(o.id),label:o.name,extra:String(o.phone ?? "")}))} emptyLabel={null} placeholder="اكتب اسم صاحب العربية أو تليفونه" />
+    {/* صاحب العربية للقراءة فقط: بيتحدد من رقم اللوحة، مش إدخال. */}
+    <div className="field"><span className="muted small">صاحب العربية</span><div>{(common.suppliers.data ?? []).find((x) => String(x.id) === form.owner)?.name ?? "— يظهر بعد اختيار رقم اللوحة —"}</div></div>
     <Select label="الفرع" value={form.branch} onChange={(v)=>setForm({...form,branch:v})} options={common.branches.data ?? []} />
     <SearchSelect label="رقم اللوحة" value={form.vehicle} onChange={(v)=>{const veh=(common.vehicles.data ?? []).find((x)=>String(x.id)===v); setForm({...form,vehicle:v,owner:veh?String(veh.owner):form.owner,driver:""});}} options={(common.vehicles.data ?? []).filter((v)=>!form.owner || String(v.owner)===form.owner).map((v)=>({value:String(v.id),label:`${v.plate_number} — ${v.owner_name ?? ""}${v.vehicle_type ? " · " + v.vehicle_type : ""}`,extra:`${v.owner_name ?? ""} ${v.model ?? ""}`}))} emptyLabel={null} placeholder="اكتب رقم اللوحة" />
-    <Select label="السائق" value={form.driver} onChange={(v)=>setForm({...form,driver:v})} options={(common.drivers.data ?? []).filter((d)=>!form.owner || String(d.owner)===form.owner).map((d)=>({id:d.id,name:d.name}))} />
     <Field label="من" required value={form.origin} onChange={(v)=>setForm({...form,origin:v})} />
     <Field label="إلى" required value={form.destination} onChange={(v)=>setForm({...form,destination:v})} />
     <DateField label="تاريخ التحميل" value={form.pickup_date} onChange={(v)=>setForm({...form,pickup_date:v})} />
@@ -809,7 +809,8 @@ export function ClaimsPage() {
   return <div><PageHeader title="المطالبات والخصومات" subtitle="عجز أو تلف أو حادث أو تأخير أو خصم شركة — بمستند واعتماد، ولا خصم صامت."/><ErrorBox message={error}/>{notice&&<div className="success-box">{notice}</div>}
     {canCreate && <Card title="مطالبة جديدة"><form className="form-grid" onSubmit={(e)=>{e.preventDefault();void run(()=>apiPost("/logistics/claims/",{...form,branch:form.branch?Number(form.branch):null,waybill:Number(form.waybill),owner:Number(form.owner)}),"تم إنشاء المطالبة كمسودة");}}>
       <Select label="البوليصة" required value={form.waybill} onChange={(v)=>{const w=(waybills.data??[]).find((x)=>String(x.id)===v);setForm({...form,waybill:v,owner:w?String(w.owner):form.owner});}} options={(waybills.data??[]).map((w)=>({id:w.id,name:`${w.number} — ${w.shipper_name} — ${w.owner_name}`}))}/>
-    <SearchSelect label="صاحب العربية" required value={form.owner} onChange={(v)=>setForm({...form,owner:v,vehicle:"",driver:""})} options={(common.suppliers.data ?? []).map((o)=>({value:String(o.id),label:o.name,extra:String(o.phone ?? "")}))} emptyLabel={null} placeholder="اكتب اسم صاحب العربية أو تليفونه" />
+    {/* صاحب العربية للقراءة فقط: بيتحدد من رقم اللوحة، مش إدخال. */}
+    <div className="field"><span className="muted small">صاحب العربية</span><div>{(common.suppliers.data ?? []).find((x) => String(x.id) === form.owner)?.name ?? "— يظهر بعد اختيار رقم اللوحة —"}</div></div>
       <label>النوع<select value={form.kind} onChange={(e)=>setForm({...form,kind:e.target.value})}><option value="SHORTAGE">عجز حمولة</option><option value="ACCIDENT">حادث</option><option value="DAMAGE">تلف</option><option value="DELAY">تأخير</option><option value="SHIPPER_DEDUCTION">خصم من الشركة</option><option value="OTHER">أخرى</option></select></label>
       <Field label="المبلغ" required type="number" value={form.amount} onChange={(v)=>setForm({...form,amount:v})}/><Field label="السبب والمستند" required value={form.reason} onChange={(v)=>setForm({...form,reason:v})}/>
       <label>يخصم من<select value={form.deduction_source} onChange={(e)=>setForm({...form,deduction_source:e.target.value})}><option value="SETTLEMENT">تسوية صاحب العربية</option><option value="INSURANCE">رصيد التأمين/الادخار</option></select></label>

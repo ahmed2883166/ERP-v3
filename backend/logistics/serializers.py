@@ -1080,6 +1080,10 @@ class WaybillSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerial
             "shipper": {"required": False},
             "origin": {"required": False},
             "destination": {"required": False},
+            # صاحب العربية يُقرأ من رقم اللوحة (قرار ٢ يناير): الشاشة لا تسأل
+            # عنه، وvalidate يملؤه من المركبة أو يرفض لو اللوحة بلا صاحب.
+            "owner": {"required": False},
+            "driver": {"required": False},
             # رسالة التكرار تُصاغ في validate برسالة عربية واضحة (وتستثني
             # البوليصة نفسها عند التعديل)؛ القيد في قاعدة البيانات يبقى حارسًا.
             "shipment": {"validators": []},
@@ -1254,6 +1258,16 @@ class WaybillSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerial
             }
             if missing:
                 raise serializers.ValidationError(missing)
+        # صاحب العربية يُقرأ من اللوحة: المستخدم بيكتب رقم السيارة فقط، والطرف
+        # بيظهر تحته. لو اللوحة مش مربوطة بصاحب، الحفظ يُرفض برسالة واضحة بدل
+        # بوليصة بلا طرف مالي.
+        if vals.get("owner") is None and vals.get("vehicle") is not None:
+            if vals["vehicle"].owner_id is None:
+                raise serializers.ValidationError(
+                    {"vehicle": "اللوحة دي مش مربوطة بصاحب عربية — اربطها من شاشة «العربيات والسائقون» الأول."}
+                )
+            vals["owner"] = vals["vehicle"].owner
+            attrs["owner"] = vals["owner"]
         for f in ("branch", "shipper", "delegate", "owner", "vehicle", "driver"):
             _check(company, f, vals[f])
         # العربية والسائق على فرع البوليصة نفسه: بلا هذا كان يمكن إنشاء بوليصة

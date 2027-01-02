@@ -112,3 +112,46 @@ class MembershipAndFreezeTests(LogisticsBase):
         self.assertIsNone(owner_profile_for(self.company, self.owner2))
         wb = self.waybill(owner=self.owner2.pk, vehicle=None, driver=None, owner_price="9000")
         self.assertEqual(Waybill.objects.get(pk=wb["id"]).commission_rate, Decimal("0"))
+
+
+class WaybillOwnerFromPlateTests(LogisticsBase):
+    """قرار ٢ يناير: البوليصة تُدخل برقم اللوحة، وصاحب العربية يُقرأ منها.
+
+    حقل صاحب العربية اتشال من الفورم: المستخدم يكتب رقم السيارة، فيظهر صاحبها
+    تلقائيًا. ولو اللوحة مش مربوطة بصاحب، الحفظ يُرفض برسالة واضحة.
+    """
+
+    def _payload(self, **overrides):
+        payload = {
+            "branch": self.branch.pk,
+            "shipper": self.shipper.pk,
+            "vehicle": self.vehicle["id"],
+            "origin": "القاهرة",
+            "destination": "الإسكندرية",
+            "pickup_date": str(self.today),
+            "cargo_description": "بضاعة عامة",
+            "pieces": "10",
+            "weight": "5000",
+            "owner_price": "9000",
+            "pricing_mode": "SPREAD",
+        }
+        payload.update(overrides)
+        return payload
+
+    def test_waybill_saves_without_typing_the_owner(self):
+        resp = self.client.post("/api/logistics/waybills/", self._payload(), format="json")
+        self.assertEqual(resp.status_code, 201, resp.content)
+        waybill = Waybill.objects.get(pk=resp.data["id"])
+        self.assertEqual(waybill.owner_id, self.owner.pk)
+        self.assertEqual(waybill.vehicle_id, int(self.vehicle["id"]))
+
+    def test_plate_without_owner_is_rejected(self):
+        from .models import Vehicle
+
+        orphan = Vehicle.objects.create(
+            company=self.company, branch=self.branch, plate_number="ب لا 0000", vehicle_type="تريلا"
+        )
+        resp = self.client.post("/api/logistics/waybills/", self._payload(vehicle=orphan.pk), format="json")
+        self.assertEqual(resp.status_code, 400, resp.content)
+        self.assertIn("مش مربوطة بصاحب", str(resp.json()))
+        self.assertFalse(Waybill.objects.filter(vehicle=orphan).exists())

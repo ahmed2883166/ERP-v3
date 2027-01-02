@@ -38,6 +38,7 @@ import { labelOfStatus } from "../../labels";
 import { DateInput } from "../../components/DateInput";
 import { ExtraOptions } from "../../components/ExtraOptions";
 import { SearchSelect } from "../../components/SearchSelect";
+import { hireDateOf, serialMap, sortByHireDate } from "./employeeTable";
 
 // دورات المكافآت المربوطة بالمرتبات (فجوة HR 8).
 
@@ -94,6 +95,13 @@ export default function BonusRunsPage() {
   const runs = useLoad<BonusRun[]>(() => apiGet(`/hr/bonus-runs/?company=${companyId}`), [companyId, reloadKey]);
   const components = useLoad<PayrollComponent[]>(() => apiGet(`/hr/payroll-components/?company=${companyId}`), [companyId]);
   const employees = useLoad<Employee[]>(() => apiGet(`/hr/employees/?company=${companyId}`), [companyId]);
+  // سطور كشف المكافأة بترجع اسم الموظف بدون معرّفه، فنجيب تاريخ التعيين من
+  // قائمة الموظفين ونرتّب بيها السطور (طلب أحمد ٧:٤٧ م).
+  const hireByName = new Map<string, string>();
+  (employees.data ?? []).forEach((emp) => hireByName.set(emp.full_name_ar, hireDateOf(emp)));
+  const sortedBonusLines = (lines: BonusLineRow[]) =>
+    sortByHireDate(lines, (line) => hireByName.get(line.employee_name) ?? "");
+  const bonusLineSerials = (lines: BonusLineRow[]) => serialMap(lines, (line) => line.id);
   const departments = useLoad<Department[]>(() => apiGet(`/hr/departments/?company=${companyId}`), [companyId]);
 
   const [title, setTitle] = useState("");
@@ -775,17 +783,18 @@ export default function BonusRunsPage() {
                     className="btn btn-sm btn-outline-secondary"
                     to={`/accounting/journals?source_type=payroll&source_id=${run.payroll_cycle}`}
                   >
-                    قيود اليومية — قيود دورة المرتبات التي ضمّت المكافأة
+                    قيود اليومية — قيود كشف المرتبات الذي ضمّ المكافأة
                   </Link>
                 </div>
               )}
               {run.status === "included" && run.payroll_cycle && !(run.payroll_cycle_status === "posted" || run.payroll_cycle_status === "paid") && (
                 <p style={{ color: "#667085", fontSize: "0.85rem", marginBottom: "0.6rem" }}>
-                  المكافأة محمّلة على دورة المرتبات «{run.payroll_cycle_label}» ({run.payroll_cycle_period}) — القيود تظهر بعد ترحيل الدورة.
+                  المكافأة محمّلة على كشف المرتبات «{run.payroll_cycle_label}» ({run.payroll_cycle_period}) — القيود تظهر بعد ترحيل الكشف.
                 </p>
               )}
               <DataTable
                 columns={[
+                  { key: "c0", header: "#", className: "nowrap", render: (l) => bonusLineSerials(sortedBonusLines(run.lines)).get(l.id) ?? "" },
                   { key: "c1", header: "الموظف", text: true, render: (l) => l.employee_name },
                   {
                     key: "c2",
@@ -857,7 +866,7 @@ export default function BonusRunsPage() {
                       }]
                     : []),
                 ]}
-                rows={run.lines}
+                rows={sortedBonusLines(run.lines)}
                 rowKey={(l) => l.id}
                 tableClassName="table--mobile-cards"
               />

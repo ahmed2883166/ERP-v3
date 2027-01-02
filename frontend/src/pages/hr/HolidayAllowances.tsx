@@ -15,6 +15,7 @@ import {
   apiPostNoBody,
   companyIdOf,
   fmtMoney,
+  type Employee,
   type PayrollComponent,
 } from "../../api";
 import { useAuth } from "../../auth";
@@ -23,6 +24,7 @@ import { Card, DataTable, ErrorBox, Loading, PageHeader, useLoad } from "../../c
 import { Button } from "../../components/Button";
 import { fmtDateArLong } from "../../datesAr";
 import { DateInput } from "../../components/DateInput";
+import { hireDateOf, serialMap, sortByHireDate } from "./employeeTable";
 
 interface PublicHoliday {
   id: number;
@@ -89,6 +91,17 @@ export default function HolidayAllowancesPage() {
     () => apiGet(`/hr/payroll-components/?company=${companyId}`),
     [companyId],
   );
+  // سطور بدل العطلات بترجع اسم الموظف وكوده بدون معرّفه، فنجيب تاريخ التعيين
+  // من قائمة الموظفين ونرتّب بيها (طلب أحمد ٧:٤٧ م).
+  const employees = useLoad<Employee[]>(
+    () => apiGet(`/hr/employees/?company=${companyId}`),
+    [companyId],
+  );
+  const hireByName = new Map<string, string>();
+  (employees.data ?? []).forEach((emp) => hireByName.set(emp.full_name_ar, hireDateOf(emp)));
+  const sortedLines = (lines: HolidayLine[]) =>
+    sortByHireDate(lines, (line) => hireByName.get(line.employee_name) ?? "");
+  const serialsOf = (lines: HolidayLine[]) => serialMap(lines, (line) => line.id);
   const runs = useLoad<HolidayRun[]>(
     () => apiGet(`/hr/holiday-allowance-runs/?company=${companyId}`),
     [companyId],
@@ -296,7 +309,7 @@ export default function HolidayAllowancesPage() {
               </div>
               <DataTable
                 columns={[
-                  { key: "code", header: "الكود", render: (r: HolidayLine) => r.employee_code },
+                  { key: "serial", header: "#", className: "nowrap", render: (r: HolidayLine) => serialsOf(sortedLines(run.lines)).get(r.id) ?? "" },
                   { key: "name", header: "اسم الموظف", text: true, render: (r: HolidayLine) => r.employee_name },
                   { key: "days", header: "أيام العطلات التي حضرها", numeric: true, render: (r: HolidayLine) => r.holiday_days },
                   {
@@ -307,7 +320,7 @@ export default function HolidayAllowancesPage() {
                   },
                   { key: "amount", header: "المستحق", numeric: true, render: (r: HolidayLine) => fmtMoney(r.amount) },
                 ]}
-                rows={run.lines}
+                rows={sortedLines(run.lines)}
                 rowKey={(r) => r.id}
                 searchable={false}
               />

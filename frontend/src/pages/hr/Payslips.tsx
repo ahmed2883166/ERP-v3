@@ -45,7 +45,7 @@ const STATUS_LABELS: Record<string, string> = {
 
 const BANK_READY = new Set(["approved", "posted", "paid"]);
 
-/** لون شارة حالة الدورة — نفس تدرّج شاشة دورات المرتبات. */
+/** لون شارة حالة الدورة — نفس تدرّج شاشة كشوف المرتبات. */
 const STATUS_TONE: Record<string, BadgeTone> = {
   draft: "grey",
   calculated: "blue",
@@ -252,7 +252,7 @@ export default function PayslipsPage() {
         ) : cycles.error ? (
           <ErrorBox message={cycles.error} />
         ) : (cycles.data ?? []).length === 0 ? (
-          <EmptyState title="لا توجد دورات مرتبات بعد — أنشئ دورة واحسبها من صفحة دورات المرتبات." />
+          <EmptyState title="لا توجد دورات مرتبات بعد — أنشئ دورة واحسبها من صفحة كشوف المرتبات." />
         ) : (
           <div className="form-grid">
             <label>

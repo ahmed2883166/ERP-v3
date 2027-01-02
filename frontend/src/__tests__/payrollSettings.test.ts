@@ -19,7 +19,7 @@ const allPaths = (groups: ReturnType<typeof groupMenus>): string[] => {
 
 const MENUS: MenuItem[] = [
   menu("hr", "/hr/employees", "الموظفون"),
-  menu("hr", "/hr/payroll", "دورات المرتبات"),
+  menu("hr", "/hr/payroll", "كشوف المرتبات"),
   menu("hr", "/hr/payroll-settings", "إعدادات المرتبات"),
   menu("hr", "/hr/insurance-settlements", "سداد التأمينات للمصلحة"),
   menu("reports", "/reports/social-insurance", "تقرير التأمينات الاجتماعية"),

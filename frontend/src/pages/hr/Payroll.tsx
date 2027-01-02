@@ -508,12 +508,7 @@ export default function PayrollPage() {
                       header: "الموظف",
                       text: true,
                       width: EMPLOYEE_NAME_WIDTH,
-                      render: (r) => (
-                        <>
-                          {r.employee_name}
-                          {r.pack_note ? <div className="muted small">{r.pack_note}</div> : null}
-                        </>
-                      ),
+                      render: (r) => r.employee_name,
                     },
                     { key: "c2", header: "الأساسي", numeric: true, render: (r) => fmtMoney(r.basic_salary_snapshot) },
                     { key: "c3", header: "الاستحقاقات", numeric: true, render: (r) => fmtMoney(r.earnings_total) },

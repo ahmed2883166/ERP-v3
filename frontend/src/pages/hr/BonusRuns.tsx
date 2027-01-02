@@ -135,7 +135,6 @@ export default function BonusRunsPage() {
   // المكافأة في الشاشة، بدل فورم كان مكررًا داخل كارت الموظف (قرار أحمد ٢٦/١٢).
   // أكثر من موظف في عملية واحدة (طلب أحمد ٦:٣٨ م): المبلغ والتاريخ والسبب
   // مرة واحدة، وكل موظف يتسجل له مستند مستقل في السجل.
-  const [singleEmployee, setSingleEmployee] = useState("");
   // سطور زي بنود الفاتورة (طلب أحمد ٧:١١ م): كل سطر فيه خانة بحث بالموظف،
   // والمبلغ مشترك فوق، و✕ يحذف السطر.
   const [singleRows, setSingleRows] = useState<string[]>([""]);
@@ -525,33 +524,6 @@ export default function BonusRunsPage() {
       {!isNew && canCreate && (
         <Card title="مكافأة فردية">
           <form className="form-grid" onSubmit={submitSingleBonus}>
-            {/* بحث بالكتابة بدل السكرول (قرار أحمد ٥:٤٧ م): نفس الخانة بنفس
-                الحجم، والبحث جواها بالكود أو الاسم. */}
-            <SearchSelect
-              label="الموظف"
-              value={singleEmployee}
-              onChange={(next) => {
-                if (!next) {
-                  setSingleEmployee("");
-                  return;
-                }
-                // الاختيار من فوق يضيف سطرًا جديدًا — نفس منطق «+ إضافة سطر».
-                setSingleRows((rows) => {
-                  const cleaned = rows.filter((row) => row !== "");
-                  return cleaned.includes(next) ? [...cleaned] : [...cleaned, next];
-                });
-                setSingleEmployee("");
-              }}
-              placeholder="اكتب اسم الموظف أو كوده"
-              emptyLabel="— اختر الموظف —"
-              options={(employees.data ?? [])
-                .filter((emp) => emp.status === "active")
-                .map((emp) => ({
-                  value: String(emp.id),
-                  label: emp.full_name_ar,
-                  code: emp.code,
-                }))}
-            />
             {(() => {
               // سطور الموظفين بنفس نظام بنود الفاتورة: عمود الموظف فيه خانة
               // بحث، وعمود المبلغ، وعمود حذف ✕. الجدول بارتفاع ثابت وسكرول
@@ -623,7 +595,8 @@ export default function BonusRunsPage() {
                       تفريغ الكل
                     </Button>
                   </div>
-                  <div style={{ maxHeight: "15rem", overflowY: "auto" }}>
+                  {/* ارتفاع يشيل ٥ صفوف كاملة والرأس، وأي زيادة بتسكرول. */}
+                  <div style={{ maxHeight: "18.6rem", overflowY: "auto" }}>
                     <DocumentTable
                       label="الموظفون في المكافأة"
                       className="bonus-employees-table"
@@ -645,6 +618,7 @@ export default function BonusRunsPage() {
                             <td>
                               <SearchSelect
                                 bare
+                                hideClear
                                 ariaLabel={`الموظف في السطر ${row.index + 1}`}
                                 value={row.value}
                                 onChange={(next) => updateRow(row.index, next)}
@@ -662,7 +636,7 @@ export default function BonusRunsPage() {
                             <td className="num">{fmtMoney(singleAmount || 0)}</td>
                             <td>
                               <Button
-                                variant="outline-danger"
+                                variant="outline-secondary"
                                 size="sm"
                                 type="button"
                                 aria-label={`حذف السطر ${row.index + 1}`}

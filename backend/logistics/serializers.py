@@ -10,6 +10,7 @@ from accounting.models import ChartOfAccount
 from core.models import Branch
 from core.numbering import display_number
 from core.serializers import CompanyScopedRelatedFieldsMixin
+from core.clock import today as clock_today
 from core.permissions import default_branch_for_create
 from partners.models import Supplier
 from treasury.models import TreasuryAccount
@@ -40,6 +41,8 @@ from .models import (
 from .normalization import clean_city_name, normalize_city_name
 from .services import (
     assert_no_overlapping_owner_agreement,
+    assert_owner_not_frozen,
+    owner_profile_for,
     compute_waybill_amounts,
     insurance_balance,
     lookup_route_price,
@@ -293,6 +296,8 @@ class OwnerProfileSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelS
     owner_name = serializers.CharField(source="owner.name", read_only=True)
     owner_phone = serializers.CharField(source="owner.phone", read_only=True)
     country_display = serializers.CharField(source="get_country_display", read_only=True)
+    membership_type_display = serializers.CharField(source="get_membership_type_display", read_only=True)
+    effective_commission_rate = serializers.DecimalField(max_digits=5, decimal_places=2, read_only=True)
     vehicles = serializers.SerializerMethodField()
     vehicles_count = serializers.SerializerMethodField()
 
@@ -306,6 +311,14 @@ class OwnerProfileSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelS
             "owner_phone",
             "country",
             "country_display",
+            "membership_type",
+            "membership_type_display",
+            "membership_number",
+            "membership_date",
+            "freeze_date",
+            "member_commission_rate",
+            "non_member_commission_rate",
+            "effective_commission_rate",
             "notes",
             "vehicles",
             "vehicles_count",
@@ -325,6 +338,15 @@ class OwnerProfileSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelS
         return len(self._vehicles(obj))
 
     def validate(self, attrs):
+        # نسبة عمولة الطرف تُحسب منها عمولة البوليصة، فنسبة فوق 100% أو سالبة
+        # تُرفض هنا لا تُحفظ ثم تُخرج عمولة أكبر من المستحق.
+        for field, label in (
+            ("member_commission_rate", "نسبة عمولة العضو"),
+            ("non_member_commission_rate", "نسبة عمولة غير العضو"),
+        ):
+            value = attrs.get(field, getattr(self.instance, field, None) if self.instance else None)
+            if value is not None and (value < 0 or value > 100):
+                raise serializers.ValidationError({field: f"{label} يجب أن تكون بين 0 و100."})
         # بلا فرع: ملف التعريف يخصّ صاحب العربية على مستوى الشركة، لا مستندًا فرعيًا.
         company = _company(self, attrs)
         if company is not None:
@@ -1296,6 +1318,14 @@ class WaybillSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerial
             attrs["price_overridden"] = route_price is not None and (
                 Decimal(str(attrs["client_price"])) != route_price.price
             )
+        # نسبة العمولة الافتراضية من صاحب العربية حسب نوع عضويته: الشاشة
+        # لا تعيد كتابة نسبة موجودة على الطرف، والنسبة المرسلة صراحةً تُحترم.
+        mode = attrs.get("pricing_mode") or Waybill.PricingMode.SPREAD
+        if mode == Waybill.PricingMode.COMMISSION and not attrs.get("commission_rate"):
+            profile = owner_profile_for(company, vals["owner"])
+            if profile is not None and profile.effective_commission_rate:
+                attrs["commission_rate"] = profile.effective_commission_rate
+                vals["commission_rate"] = profile.effective_commission_rate
         probe = Waybill(
             company=company,
             shipper=vals["shipper"],
@@ -1309,6 +1339,11 @@ class WaybillSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerial
         )
         if inst is not None:
             probe.pk = inst.pk
+        day = attrs.get("pickup_date") or (inst.pickup_date if inst is not None else None)
+        try:
+            assert_owner_not_frozen(company, vals["owner"], day or clock_today())
+        except ValueError as exc:
+            raise serializers.ValidationError(str(exc)) from exc
         try:
             compute_waybill_amounts(probe)
         except ValueError as exc:

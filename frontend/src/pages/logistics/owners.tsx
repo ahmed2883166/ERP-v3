@@ -7,6 +7,7 @@ import { useState } from "react";
 import { apiGet, apiPatch, apiPost, companyIdOf, fmtMoney, type Partner } from "../../api";
 import { useAuth } from "../../auth";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import { DateInput } from "../../components/DateInput";
 import { Button } from "../../components/Button";
 import { TableEmpty } from "../../components/TableEmpty";
 import { useBusyGuard } from "../../hooks/useBusyGuard";
@@ -20,6 +21,25 @@ const VEHICLE_STATUS_LABELS: Record<string, string> = {
 };
 
 type CountryOption = { value: string; label: string };
+
+const MEMBERSHIP_LABELS: Record<string, string> = {
+  MEMBER: "عضو",
+  NON_MEMBER: "غير عضو",
+};
+
+// كل حقول ملف صاحب العربية في مكان واحد؛ النسبة الافتراضية تُقرأ من هنا وقت
+// حفظ البوليصة، فالشاشة لا تعيد كتابتها في كل بوليصة.
+const EMPTY_FORM = {
+  owner: "",
+  country: "",
+  notes: "",
+  membership_type: "NON_MEMBER",
+  membership_number: "",
+  membership_date: "",
+  freeze_date: "",
+  member_commission_rate: "",
+  non_member_commission_rate: "",
+};
 
 function Field({
   label,
@@ -46,7 +66,7 @@ export function OwnerProfilesPage() {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [selected, setSelected] = useState<number | null>(null);
-  const [form, setForm] = useState({ owner: "", country: "", notes: "" });
+  const [form, setForm] = useState(EMPTY_FORM);
   const [edit, setEdit] = useState<Row | null>(null);
 
   const suppliers = useLoad<Partner[]>(() => apiGet(`/partners/suppliers/?company=${companyId ?? 0}`), [companyId]);
@@ -87,9 +107,15 @@ export function OwnerProfilesPage() {
         owner: Number(form.owner),
         country: form.country,
         notes: form.notes,
+        membership_type: form.membership_type,
+        membership_number: form.membership_number,
+        membership_date: form.membership_date || null,
+        freeze_date: form.freeze_date || null,
+        member_commission_rate: form.member_commission_rate || "0",
+        non_member_commission_rate: form.non_member_commission_rate || "0",
       });
       setSelected(created.id);
-      setForm({ owner: "", country: "", notes: "" });
+      setForm(EMPTY_FORM);
     }, "تم حفظ صاحب العربية");
 
   const saveEdit = () =>
@@ -98,6 +124,12 @@ export function OwnerProfilesPage() {
         apiPatch(`/logistics/owner-profiles/${edit?.id}/`, {
           country: edit?.country ?? "",
           notes: edit?.notes ?? "",
+          membership_type: edit?.membership_type ?? "NON_MEMBER",
+          membership_number: edit?.membership_number ?? "",
+          membership_date: edit?.membership_date || null,
+          freeze_date: edit?.freeze_date || null,
+          member_commission_rate: String(edit?.member_commission_rate ?? "0"),
+          non_member_commission_rate: String(edit?.non_member_commission_rate ?? "0"),
         }),
       "تم تعديل بيانات صاحب العربية",
     );
@@ -146,6 +178,39 @@ export function OwnerProfilesPage() {
                 ))}
               </select>
             </label>
+            <label>
+              نوع العضوية
+              <select
+                value={form.membership_type}
+                onChange={(e) => setForm({ ...form, membership_type: e.target.value })}
+              >
+                <option value="NON_MEMBER">غير عضو</option>
+                <option value="MEMBER">عضو</option>
+              </select>
+            </label>
+            <Field
+              label="رقم العضوية"
+              value={form.membership_number}
+              onChange={(v) => setForm({ ...form, membership_number: v })}
+            />
+            <label>
+              تاريخ العضوية
+              <DateInput value={form.membership_date} onChange={(v) => setForm({ ...form, membership_date: v })} />
+            </label>
+            <label>
+              تاريخ التجميد
+              <DateInput value={form.freeze_date} onChange={(v) => setForm({ ...form, freeze_date: v })} />
+            </label>
+            <Field
+              label="نسبة عمولة العضو %"
+              value={form.member_commission_rate}
+              onChange={(v) => setForm({ ...form, member_commission_rate: v })}
+            />
+            <Field
+              label="نسبة عمولة غير العضو %"
+              value={form.non_member_commission_rate}
+              onChange={(v) => setForm({ ...form, non_member_commission_rate: v })}
+            />
             <Field label="ملاحظات" value={form.notes} onChange={(v) => setForm({ ...form, notes: v })} />
             <Button plain type="submit" className="btn btn-primary" disabled={!form.owner || busy}>
               {busy ? "جارٍ الحفظ…" : "حفظ صاحب العربية"}
@@ -162,17 +227,26 @@ export function OwnerProfilesPage() {
                 <th>صاحب العربية</th>
                 <th>الهاتف</th>
                 <th>البلد</th>
+                <th>العضوية</th>
+                <th>نسبة العمولة</th>
+                <th>تاريخ التجميد</th>
                 <th>عدد العربيات</th>
                 <th></th>
               </tr>
             </thead>
             <tbody>
-              {rows.length === 0 && <TableEmpty colSpan={5} text="لا يوجد أصحاب عربيات مسجَّلون بعد." />}
+              {rows.length === 0 && <TableEmpty colSpan={8} text="لا يوجد أصحاب عربيات مسجَّلون بعد." />}
               {rows.map((r) => (
                 <tr key={r.id} className={current?.id === r.id ? "table-active" : undefined}>
                   <td>{r.owner_name}</td>
                   <td>{r.owner_phone || "—"}</td>
                   <td>{r.country_display || "—"}</td>
+                  <td>
+                    {MEMBERSHIP_LABELS[String(r.membership_type)] ?? "غير عضو"}
+                    {r.membership_number ? ` · ${r.membership_number}` : ""}
+                  </td>
+                  <td className="num">{Number(r.effective_commission_rate ?? 0) > 0 ? `${r.effective_commission_rate}%` : "—"}</td>
+                  <td className="nowrap">{r.freeze_date || "—"}</td>
                   <td>{r.vehicles_count ?? 0}</td>
                   <td className="nowrap">
                     <Button plain type="button" className="btn btn-sm btn-outline-primary" onClick={() => setSelected(r.id)}>
@@ -213,6 +287,42 @@ export function OwnerProfilesPage() {
                 ))}
               </select>
             </label>
+            <label>
+              نوع العضوية
+              <select
+                value={edit.membership_type ?? "NON_MEMBER"}
+                onChange={(e) => setEdit({ ...edit, membership_type: e.target.value })}
+              >
+                <option value="NON_MEMBER">غير عضو</option>
+                <option value="MEMBER">عضو</option>
+              </select>
+            </label>
+            <Field
+              label="رقم العضوية"
+              value={edit.membership_number ?? ""}
+              onChange={(v) => setEdit({ ...edit, membership_number: v })}
+            />
+            <label>
+              تاريخ العضوية
+              <DateInput
+                value={edit.membership_date ?? ""}
+                onChange={(v) => setEdit({ ...edit, membership_date: v })}
+              />
+            </label>
+            <label>
+              تاريخ التجميد
+              <DateInput value={edit.freeze_date ?? ""} onChange={(v) => setEdit({ ...edit, freeze_date: v })} />
+            </label>
+            <Field
+              label="نسبة عمولة العضو %"
+              value={String(edit.member_commission_rate ?? "")}
+              onChange={(v) => setEdit({ ...edit, member_commission_rate: v })}
+            />
+            <Field
+              label="نسبة عمولة غير العضو %"
+              value={String(edit.non_member_commission_rate ?? "")}
+              onChange={(v) => setEdit({ ...edit, non_member_commission_rate: v })}
+            />
             <Field label="ملاحظات" value={edit.notes ?? ""} onChange={(v) => setEdit({ ...edit, notes: v })} />
             <Button plain type="submit" className="btn btn-primary" disabled={busy}>
               {busy ? "جارٍ الحفظ…" : "حفظ التعديل"}

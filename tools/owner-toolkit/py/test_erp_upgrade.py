@@ -1075,3 +1075,69 @@ class KeysSurviveUpdateTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
+
+class ToolkitSelfUpdateTests(unittest.TestCase):
+    """الأداة الشغالة من جوه التثبيت: التحديث ما يلمسش tools/owner-toolkit.
+
+    العيب اللي اتصحح (٢ يناير): التحديث كان ينسخ الأداة فوق نفسها وهي شغالة
+    (WinError 32 على erp_upgrade.py)، والفشل في النص كان ممكن يشيل/يبدّل ملف
+    المساعد نفسه فيصير الرجوع مستحيلًا («مساعد التحديث مفقود»).
+    """
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        base = Path(self.tmp.name)
+        self.install = make_source_install(base / "install", code="old")
+        toolkit = self.install / "tools" / "owner-toolkit"
+        (toolkit / "py").mkdir(parents=True)
+        (toolkit / "lib").mkdir(parents=True)
+        (toolkit / "py" / "erp_upgrade.py").write_text("# old helper\n", encoding="utf-8")
+        (toolkit / "lib" / "Admrail-Upgrade.ps1").write_text("# old lib\n", encoding="utf-8")
+        self.source = make_source_install(base / "package", version="v6", code="new")
+        src_toolkit = self.source / "tools" / "owner-toolkit"
+        (src_toolkit / "py").mkdir(parents=True)
+        (src_toolkit / "lib").mkdir(parents=True)
+        (src_toolkit / "py" / "erp_upgrade.py").write_text("# NEW helper\n", encoding="utf-8")
+        (src_toolkit / "lib" / "Admrail-Upgrade.ps1").write_text("# NEW lib\n", encoding="utf-8")
+        self.versions = base / "versions"
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_toolkit_paths_are_treated_as_client_data(self):
+        self.assertTrue(erp_upgrade._preserved(Path("tools/owner-toolkit/py/erp_upgrade.py")))
+        self.assertTrue(erp_upgrade._preserved(Path("tools/owner-toolkit/lib/Admrail-Upgrade.ps1")))
+
+    def test_update_does_not_touch_the_running_toolkit(self):
+        report = erp_upgrade.apply_update(self.install, self.source, delete_stale=True)
+        self.assertTrue(report.get("toolkit_untouched"))
+        helper = self.install / "tools" / "owner-toolkit" / "py" / "erp_upgrade.py"
+        lib = self.install / "tools" / "owner-toolkit" / "lib" / "Admrail-Upgrade.ps1"
+        self.assertEqual(helper.read_text(encoding="utf-8"), "# old helper\n")
+        self.assertEqual(lib.read_text(encoding="utf-8"), "# old lib\n")
+        # الكود الجديد نفسه اتنسخ فعلًا — الاستثناء على الأداة بس.
+        self.assertIn("new", (self.install / "backend" / "settings.py").read_text(encoding="utf-8"))
+
+    def test_restore_works_after_a_copy_failure_in_the_middle(self):
+        snap = erp_upgrade.snapshot(self.install, self.versions, keep=1, label="قبل التحديث")
+        original = erp_upgrade._copy_file
+        calls = {"n": 0}
+
+        def flaky(source, target):
+            calls["n"] += 1
+            if calls["n"] >= 1:
+                raise OSError(32, "العملية غير ممكنة لأن الملف مشغول بعملية أخرى")
+            return original(source, target)
+
+        erp_upgrade._copy_file = flaky
+        try:
+            with self.assertRaises(erp_upgrade.UpgradeError):
+                erp_upgrade.apply_update(self.install, self.source)
+        finally:
+            erp_upgrade._copy_file = original
+        # الرجوع لازم يشتغل من اللقطة، والمساعد مش محتاج أي ملف جوّه الأداة.
+        report = erp_upgrade.recover(self.install, Path(snap["snapshot"]))
+        self.assertEqual(report["state"], "recovered")
+        self.assertIn("old", (self.install / "backend" / "settings.py").read_text(encoding="utf-8"))
+        self.assertTrue((self.install / "tools" / "owner-toolkit" / "py" / "erp_upgrade.py").is_file())

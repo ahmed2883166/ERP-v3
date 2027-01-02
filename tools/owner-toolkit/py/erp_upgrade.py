@@ -79,6 +79,11 @@ PRESERVED_DIRS = {
 }
 # امتدادات مولَّدة: لا معنى لنسخها في لقطة ولا في تحديث.
 SKIP_SUFFIXES = {".pyc", ".pyo", ".log", ".tmp", ".swp"}
+# الأداة الشغالة ما تلمسش نفسها: التحديث كان بينسخ tools/owner-toolkit فوق
+# نفسه وهو شغال من جواه، فأول ملف مشغول (WinError 32) يوقف التحديث، والأخطر
+# إن ملف المساعد erp_upgrade.py نفسه كان ممكن يتشال/يتبدّل فيصير الرجوع
+# مستحيلًا. الأداة تُستثنى صراحةً من النسخ والحذف والاسترجاع.
+TOOLKIT_PREFIX = ("tools", "owner-toolkit")
 
 VERSION_META = "upgrade.json"
 # سجل التحديث الجاري (بند ١٠٢): انقطاع في منتصف نسخ الملفات كان يترك
@@ -411,6 +416,8 @@ def _preserved(relative: Path) -> bool:
     parts = relative.parts
     if not parts:
         return False
+    if tuple(parts[:2]) == TOOLKIT_PREFIX:
+        return True
     if any(part in PRESERVED_DIRS for part in parts[:-1]):
         return True
     # أي مجلد بيانات عميل في المسار: backend/media، backend/backups، system/license ...
@@ -750,6 +757,7 @@ def _apply_update(
                 "env_sha256_before": before,
             },
         )
+    locked: list[str] = []
     for relative in iter_files(source, include_preserved=False):
         target = install / relative
         origin = source / relative
@@ -758,7 +766,19 @@ def _apply_update(
             unchanged += 1
             continue
         if not dry_run:
-            _copy_file(source / relative, target)
+            try:
+                _copy_file(source / relative, target)
+            except OSError as exc:
+                # ملف مشغول: مسارات الأداة تُتخطى بتحذير (الأداة شغالة من جواها)،
+                # وأي ملف تاني يوقف التحديث برسالة تقول الملف والسبب — لا نصف
+                # تحديث صامت.
+                if tuple(Path(relative).parts[:2]) == TOOLKIT_PREFIX:
+                    locked.append(str(relative))
+                    continue
+                raise UpgradeError(
+                    f"الملف {relative} مشغول بعملية أخرى ({exc}). "
+                    "أوقف البرنامج من تبويب «الحالة والتشغيل» وأعد المحاولة."
+                ) from exc
         copied += 1
     stale = sorted(
         str(relative) for relative in iter_files(install, include_preserved=False) if not (source / relative).is_file()
@@ -814,6 +834,10 @@ def _apply_update(
         "env_sha256": after,
         "dry_run": dry_run,
         "planned_files": len(planned),
+        # مسارات الأداة اللي اتخطّت لأنها مشغولة (لو حصل): التحديث بيكمل
+        # والأداة تتحدّث لاحقًا يدويًا من الحزمة.
+        "locked_skipped": locked,
+        "toolkit_untouched": True,
     }
 
 

@@ -635,46 +635,69 @@ def snapshot(install: Path, versions: Path, *, keep: int = 3, label: str = "", p
     while target.exists():
         target = versions / f"{stamp}-{suffix}"
         suffix += 1
-    copied = 0
-    for relative in iter_files(install, include_preserved=False):
-        _copy_file(install / relative, target / "install" / relative)
-        copied += 1
-    # بيانات الهوية والإعداد الصغيرة: تُنسخ صريحًا (لا المرفقات ولا النسخ).
-    # المكان من الشكل نفسه: `.env` في الجذر للمصدر، و`system/.env` للحزمة.
-    env_file = env_path(install)
-    secret_files: list[str] = []
-    for secret in (env_file, env_file.parent / ".env.local"):
-        if secret.is_file():
-            dest = target / "install" / secret.relative_to(install)
-            _copy_file(secret, dest)
+    # اللقطة تُبنى في مجلد ".partial" وتتنقل باسمها النهائي بعد نجاحها فقط.
+    # السبب (٢ يناير): لقطة انقطعت في النص بسبب ملف مشغول فضل مجلدها موجودًا
+    # بلا محتوى كامل، فالرجوع قال «لقطة الإصدار غير صالحة» بعد ما التحديث فشل —
+    # أي إن اللقطة الوحيدة المتاحة كانت ناقصة بالظبط وقت الحاجة لها.
+    partial = target.with_name(target.name + ".partial")
+    if partial.exists():
+        shutil.rmtree(partial, ignore_errors=True)
+    try:
+        copied = 0
+        for relative in iter_files(install, include_preserved=False):
+            _copy_file(install / relative, partial / "install" / relative)
             copied += 1
-            secret_files.append(str(secret.relative_to(install)))
-            # أسرار صريحة في اللقطة حتى يشفّرها المستدعي: صلاحيات ضيقة
-            # فورًا، وذكرها في البيان حتى لا تُنسى (.env.local كان يُنسخ
-            # صريحًا بلا أي أثر يدل عليه).
-            try:
-                os.chmod(dest, 0o600)
-            except OSError:
-                pass
-    license_dir = install / ("system/license" if shape == "client" else "license")
-    if license_dir.is_dir():
-        for path in sorted(license_dir.iterdir()):
-            if path.is_file():
-                _copy_file(path, target / "install" / license_dir.relative_to(install) / path.name)
+        # بيانات الهوية والإعداد الصغيرة: تُنسخ صريحًا (لا المرفقات ولا النسخ).
+        # المكان من الشكل نفسه: `.env` في الجذر للمصدر، و`system/.env` للحزمة.
+        env_file = env_path(install)
+        secret_files: list[str] = []
+        for secret in (env_file, env_file.parent / ".env.local"):
+            if secret.is_file():
+                dest = partial / "install" / secret.relative_to(install)
+                _copy_file(secret, dest)
                 copied += 1
-    meta = {
-        "created_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
-        "shape": shape,
-        "label": label,
-        "version": _read_version(install),
-        "install": str(install),
-        "files": copied,
-        "secret_files": secret_files,
-        "env_sha256": env_sha256(install),
-        "license": _license_files(install),
-    }
-    target.mkdir(parents=True, exist_ok=True)
-    (target / VERSION_META).write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+                secret_files.append(str(secret.relative_to(install)))
+                # أسرار صريحة في اللقطة حتى يشفّرها المستدعي: صلاحيات ضيقة
+                # فورًا، وذكرها في البيان حتى لا تُنسى (.env.local كان يُنسخ
+                # صريحًا بلا أي أثر يدل عليه).
+                try:
+                    os.chmod(dest, 0o600)
+                except OSError:
+                    pass
+        license_dir = install / ("system/license" if shape == "client" else "license")
+        if license_dir.is_dir():
+            for path in sorted(license_dir.iterdir()):
+                if path.is_file():
+                    _copy_file(path, partial / "install" / license_dir.relative_to(install) / path.name)
+                    copied += 1
+        meta = {
+            "created_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
+            "shape": shape,
+            "label": label,
+            "version": _read_version(install),
+            "install": str(install),
+            "files": copied,
+            "secret_files": secret_files,
+            "env_sha256": env_sha256(install),
+            "license": _license_files(install),
+        }
+    except BaseException:
+        # لقطة فاشلة تُمسح فورًا: مجلد ".partial" ما يفضلش أثر يدّعي
+        # وجود لقطة صالحة (وده اللي خلّى الرجوع يقول «لقطة غير صالحة»).
+        shutil.rmtree(partial, ignore_errors=True)
+        raise
+    # الحارس الأخير: لقطة بلا مجلد install أو بلا علامة الشكل = ناقصة، تُرفض
+    # هنا بدل ما تُعتمد وتفشل وقت الرجوع.
+    marker = partial / "install" / SOURCE_MARKER if shape == "source" else partial / "install" / CLIENT_MARKER
+    if not marker.is_file():
+        shutil.rmtree(partial, ignore_errors=True)
+        raise UpgradeError(
+            "لم تكتمل لقطة الإصدار (ناقص ملفات الكود) — لم تُعتمد. "
+            "أغلق البرنامج والملفات المفتوحة وأعد المحاولة."
+        )
+    partial.mkdir(parents=True, exist_ok=True)
+    (partial / VERSION_META).write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(partial, target)
     # اللقطة الجديدة محمية، وكذلك أي إصدار جارٍ الرجوع إليه: التدوير لا يمسح
     # اللقطة التي نرجّع بها في منتصف عملية الرجوع.
     pruned = prune(versions, keep=keep, protect=(target.name, *protect))
@@ -852,7 +875,15 @@ def restore(install: Path, version: Path, *, dry_run: bool = False, delete_extra
     assert_install(install, role="التثبيت")
     tree = version / "install"
     if not tree.is_dir():
-        raise UpgradeError(f"لقطة الإصدار غير صالحة (لا مجلد install): {version}")
+        raise UpgradeError(
+            f"لقطة الإصدار ناقصة (لا مجلد install): {version} — "
+            "غالبًا انقطعت أثناء إنشائها. استخدم نسخة قاعدة البيانات من مجلد النسخ الاحتياطي بدلًا منها."
+        )
+    if not ((tree / SOURCE_MARKER).is_file() or (tree / CLIENT_MARKER).is_file()):
+        raise UpgradeError(
+            f"لقطة الإصدار ناقصة (ملفات الكود غير مكتملة): {version} — "
+            "لا تصلح للرجوع؛ استخدم نسخة قاعدة البيانات من مجلد النسخ الاحتياطي."
+        )
     meta = {}
     meta_path = version / VERSION_META
     if meta_path.is_file():

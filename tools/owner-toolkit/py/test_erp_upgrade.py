@@ -1073,8 +1073,6 @@ class KeysSurviveUpdateTests(unittest.TestCase):
         self.assertTrue(self.field_key.is_file())
 
 
-if __name__ == "__main__":
-    unittest.main(verbosity=2)
 
 
 class ToolkitSelfUpdateTests(unittest.TestCase):
@@ -1141,3 +1139,61 @@ class ToolkitSelfUpdateTests(unittest.TestCase):
         self.assertEqual(report["state"], "recovered")
         self.assertIn("old", (self.install / "backend" / "settings.py").read_text(encoding="utf-8"))
         self.assertTrue((self.install / "tools" / "owner-toolkit" / "py" / "erp_upgrade.py").is_file())
+
+
+class SnapshotAtomicityTests(unittest.TestCase):
+    """لقطة الإصدار ما تبقاش موجودة ناقصة أبدًا.
+
+    العيب اللي اتصحح (٢ يناير): نسخ ملف مشغول أثناء إنشاء اللقطة كان يسيب
+    مجلد لقطة بلا محتوى كامل، فالرجوع يقول «لقطة الإصدار غير صالحة» بعد فشل
+    التحديث — أي إن اللقطة الوحيدة المتاحة ناقصة وقت الحاجة لها.
+    """
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        base = Path(self.tmp.name)
+        self.install = make_source_install(base / "install", code="old")
+        self.versions = base / "versions"
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_a_failed_snapshot_leaves_no_snapshot_folder(self):
+        original = erp_upgrade._copy_file
+        calls = {"n": 0}
+
+        def flaky(source, target):
+            calls["n"] += 1
+            if calls["n"] == 2:
+                raise OSError(32, "الملف مشغول بعملية أخرى")
+            return original(source, target)
+
+        erp_upgrade._copy_file = flaky
+        try:
+            with self.assertRaises(OSError):
+                erp_upgrade.snapshot(self.install, self.versions, keep=3)
+        finally:
+            erp_upgrade._copy_file = original
+        leftovers = [p.name for p in self.versions.iterdir()] if self.versions.exists() else []
+        self.assertEqual(leftovers, [], f"فضلت مجلدات لقطة ناقصة: {leftovers}")
+
+    def test_a_complete_snapshot_is_named_and_restorable(self):
+        snap = erp_upgrade.snapshot(self.install, self.versions, keep=3)
+        target = Path(snap["snapshot"])
+        self.assertTrue(target.is_dir())
+        self.assertTrue((target / "install" / "backend" / "manage.py").is_file())
+        self.assertFalse(list(self.versions.glob("*.partial")), "مجلد .partial فضل بعد نجاح اللقطة")
+        (self.install / "backend" / "settings.py").write_text("# broken\n", encoding="utf-8")
+        erp_upgrade.restore(self.install, target)
+        self.assertIn("old", (self.install / "backend" / "settings.py").read_text(encoding="utf-8"))
+
+    def test_restore_refuses_an_incomplete_snapshot_with_a_clear_message(self):
+        target = self.versions / "20260101-000000"
+        (target / "install").mkdir(parents=True)
+        with self.assertRaises(erp_upgrade.UpgradeError) as caught:
+            erp_upgrade.restore(self.install, target)
+        self.assertIn("ناقصة", str(caught.exception))
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

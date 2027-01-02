@@ -23,6 +23,7 @@ import { AttachmentsCard } from "../../components/Attachments";
 import { ListFilters, useDebouncedValue } from "../../components/ListFilters";
 import { Card, CreatePermissionNotice, ErrorBox, Loading, PageHeader, StatusBadge, useLoad, type BadgeTone, CreateLink } from "../../components/ui";
 import { Button } from "../../components/Button";
+import { SectionTabPanel, SectionTabs } from "../../components/SectionTabs";
 import { usePermissions } from "../../permissions";
 import { todayISO } from "../../dates";
 import { PrintDocumentButton } from "../../components/PrintDocumentButton";
@@ -248,6 +249,8 @@ export function WaybillsPage() {
   // إضافة بوليصة مفتوحة لقائمة مرفقاتها (logistics.waybillextracharge).
   const [attachAddition, setAttachAddition] = useState<Row | null>(null);
   const [editWaybill, setEditWaybill] = useState(false);
+  // أقسام البوليصة بالشكل الموحّد (بند التابات): رئيسية · إضافات · سجل.
+  const [waybillTab, setWaybillTab] = useState<"main" | "extras" | "log">("main");
   const [deliverTreasury, setDeliverTreasury] = useState("");
   const [invoiceIds, setInvoiceIds] = useState<number[]>([]);
   const [invoiceAdjState, setInvoiceAdjState] = useState<{ src: Row[]; map: Record<number, { checked: boolean; amount: string }> }>({ src: EMPTY_ROWS, map: {} });
@@ -450,6 +453,18 @@ export function WaybillsPage() {
       </tbody></table></div>}
     </Card>
     {selected && <Card title={`بوليصة ${docNumber(selected)} — ${selected.shipper_name}`}>
+      <SectionTabs
+        tabs={[
+          { key: "main", label: "رئيسية" },
+          { key: "extras", label: "إضافات" },
+          { key: "log", label: "سجل" },
+        ]}
+        active={waybillTab}
+        onChange={setWaybillTab}
+        idPrefix="waybill"
+        ariaLabel="أقسام البوليصة"
+      />
+      <SectionTabPanel tab="main" active={waybillTab === "main"} idPrefix="waybill">
       <p><strong>الشركة:</strong> {selected.shipper_name} · <strong>المندوب:</strong> {selected.delegate_name || "—"} · <strong>صاحب العربية:</strong> {selected.owner_name} · <strong>الخط:</strong> {selected.origin} ← {selected.destination} · <strong>سعر الشركة:</strong> {money(selected.client_price)}{selected.price_overridden ? " (معدّل يدويًا)" : ""} · <strong>مجموع الإضافات:</strong> {money(selected.additions_subtotal)} · <strong>الربح:</strong> {money(selected.profit_amount)}</p>
       <p>سعر الشركة {money(selected.client_price)} · سعر صاحب العربية {money(selected.owner_price)} · {selected.pricing_mode_display} · العمولة {money(selected.commission_amount)} · الربح {money(selected.profit_amount)} · مستحق صاحب العربية قبل الخصومات {money(selected.owner_gross)}</p>
       <div style={{display:"flex",gap:".5rem",flexWrap:"wrap"}}>
@@ -461,6 +476,8 @@ export function WaybillsPage() {
         {canEdit && ["DRAFT","CONFIRMED"].includes(selected.status) && <Button plain type="button" className="btn btn-sm btn-outline-danger" onClick={()=>{if(!window.confirm("إلغاء البوليصة؟ الملغاة لا تُفوتر ولا تدخل التسويات."))return;void act(()=>apiPost(`/logistics/waybills/${selected.id}/cancel/`,{}),"تم الإلغاء",selected.id);}}>إلغاء</Button>}
         {canPost && selected.sales_invoice && <Button plain type="button" className="btn btn-sm btn-outline-secondary" onClick={()=>void act(()=>apiPost(`/logistics/waybills/${selected.id}/release-invoice/`,{}),"تم فك ربط الفاتورة إن كانت محذوفة/معكوسة",selected.id)}>فك ربط فاتورة {selected.invoice_number}</Button>}
       </div>
+      </SectionTabPanel>
+      <SectionTabPanel tab="extras" active={waybillTab === "extras"} idPrefix="waybill">
       <h3>إضافات</h3>
       <div className="table-wrap"><table className="table"><thead><tr><th>النوع</th><th>البيان</th><th>التاريخ</th><th>المبلغ</th><th>يتحمله</th><th>دفعها</th><th>التعويض</th><th>إيصال</th><th>إجراءات</th></tr></thead><tbody>
         {(selected.additions ?? selected.extra_charges ?? []).map((a: Row)=><tr key={a.id}><td className="nowrap">{a.kind_display}</td><td>{a.description}</td><td>{fmtDateDMY(a.charge_date)}</td><td className="num">{money(a.amount)}</td><td>{a.bearer_display}</td><td>{a.paid_by_display}</td><td>{a.reimburse_to_display}</td><td>{a.receipt_download_url
@@ -480,6 +497,8 @@ export function WaybillsPage() {
         <label>إيصال/مرفق<input type="file" onChange={(e)=>setReceipt(e.target.files?.[0] ?? null)} /></label>
         <Button plain type="submit" className="btn btn-primary">إضافة إلى الإضافات</Button>
       </form>}
+      </SectionTabPanel>
+      <SectionTabPanel tab="log" active={waybillTab === "log"} idPrefix="waybill">
       <DocumentChatter endpoint={`/logistics/waybills/${selected.id}/history/`} title="سجل البوليصة" />
       <AttachmentsCard model="logistics.waybill" objectId={selected.id} title="مرفقات البوليصة" />
       {attachAddition && (
@@ -489,6 +508,7 @@ export function WaybillsPage() {
           title={`مرفقات الإضافة «${attachAddition.description}»`}
         />
       )}
+      </SectionTabPanel>
     </Card>}
     {canEdit && editWaybill && selected && <Card title={`تعديل البوليصة ${docNumber(selected)}`}>
       <form onSubmit={saveWaybillEdit} className="form-grid">

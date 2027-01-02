@@ -11,7 +11,9 @@ from purchasing.tests import make_company
 
 PAYROLL_URL = "/api/reports/payroll-tax/"
 INSURANCE_URL = "/api/reports/social-insurance/"
-INCOME_URL = "/api/reports/income-statement/"
+# تقرير عادي بصلاحية reports:view وحدها — قائمة الدخل بقت تحت
+# reports:view_financials (قرار ٢/١) فما تصلحش ضابطًا هنا.
+NORMAL_REPORT_URL = "/api/reports/stock/"
 ROLES_URL = "/api/permissions/roles/"
 
 
@@ -42,7 +44,7 @@ class PayrollReportPermissionTests(TestCase):
         for url in (PAYROLL_URL, INSURANCE_URL):
             resp = self.client.get(url)
             self.assertEqual(resp.status_code, 403, (url, resp.content))
-        resp = self.client.get(INCOME_URL)
+        resp = self.client.get(NORMAL_REPORT_URL)
         self.assertEqual(resp.status_code, 200, resp.content)
 
     def test_new_permission_grants_both_reports(self):
@@ -62,7 +64,7 @@ class PayrollReportPermissionTests(TestCase):
     def test_finance_manager_sees_payroll_and_financial_reports(self):
         manager = self._user("fin_mgr", self.roles["finance_manager"])
         self.client.force_authenticate(user=manager)
-        for url in (PAYROLL_URL, INSURANCE_URL, INCOME_URL):
+        for url in (PAYROLL_URL, INSURANCE_URL, NORMAL_REPORT_URL):
             resp = self.client.get(url)
             self.assertEqual(resp.status_code, 200, (url, resp.content))
         # قراءة مالية بلا ترحيل ولا حذف.
@@ -119,7 +121,7 @@ class PayrollReportPermissionTests(TestCase):
         self.client.force_authenticate(user=viewer)
         resp = self.client.get(PAYROLL_URL)
         self.assertEqual(resp.status_code, 403, resp.content)
-        resp = self.client.get(INCOME_URL)
+        resp = self.client.get(NORMAL_REPORT_URL)
         self.assertEqual(resp.status_code, 200, resp.content)
 
 

@@ -2,6 +2,7 @@ from django.urls import include, path
 from rest_framework.routers import DefaultRouter
 
 from .views import (
+    RecurringJournalTemplateViewSet,
     AccountLinksView,
     AccountLinkSuggestionsView,
     AccountingSettingsView,
@@ -13,6 +14,7 @@ from .views import (
 
 router = DefaultRouter()
 router.register("accounts", ChartOfAccountViewSet, basename="account")
+router.register("recurring-journals", RecurringJournalTemplateViewSet)
 router.register("journals", JournalEntryViewSet, basename="journal")
 
 urlpatterns = [

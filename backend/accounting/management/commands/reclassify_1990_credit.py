@@ -18,7 +18,12 @@ from django.db import transaction
 from django.db.models import Sum
 
 from accounting.models import ChartOfAccount
-from accounting.services import effective_journal_lines, get_or_create_account, post_journal
+from accounting.services import (
+    effective_journal_lines,
+    get_or_create_account,
+    linked_account_code,
+    post_journal,
+)
 from core.models import Company
 from core.clock import today as clock_today
 
@@ -35,7 +40,12 @@ class Command(BaseCommand):
         entry_date = options.get("date") or clock_today()
         moved = 0
         for company in Company.objects.all().order_by("id"):
-            account = ChartOfAccount.objects.filter(company=company, code="1990").first()
+            # كود «إيداعات في الطريق» من ربط الشركة لا المحفور 1990: شركة
+            # بدليل مخصص كان الأمر يعدّ رصيدها صفرًا ويترك القبض القديم.
+            account = ChartOfAccount.objects.filter(
+                company=company,
+                code=linked_account_code(company, "deposits_in_transit_account", "1990"),
+            ).first()
             if account is None:
                 continue
             totals = (

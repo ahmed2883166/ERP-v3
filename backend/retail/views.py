@@ -62,6 +62,8 @@ from .models import (
     ProductSerial,
     ProductUnit,
     SalesInvoice,
+    SalesmanCommission,
+    SalesmanCommissionSettlement,
     SalesInvoiceAdjustment,
     SalesInvoiceAdjustmentItem,
     SalesOrder,
@@ -77,6 +79,8 @@ from .models import (
     UnitOfMeasure,
 )
 from .serializers import (
+    SalesmanCommissionSerializer,
+    SalesmanCommissionSettlementSerializer,
     CategorySerializer,
     CustomerAdvanceAllocateSerializer,
     CustomerAdvanceAutoAllocationLockSerializer,
@@ -130,6 +134,7 @@ from .serializers import (
 from .payment_guards import PaymentLineError
 from .services import (
     accept_quotation,
+    post_commission_settlement,
     approve_count_session,
     approve_sales_invoice,
     cancel_count_session,
@@ -3411,3 +3416,58 @@ class CustomerAdvanceViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.Mod
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(self.get_serializer(self.get_object()).data)
+
+
+class SalesmanCommissionViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
+    """نسب عمولة المندوبين لكل شركة (ه٢) — والرصيد المستحق مع كل صف."""
+
+    queryset = SalesmanCommission.objects.select_related("salesman", "company").all()
+    serializer_class = SalesmanCommissionSerializer
+    filter_backends = [SearchFilter]
+    search_fields = ["salesman__username", "salesman__full_name_ar"]
+    permission_map = {
+        "list": RETAIL_READ,
+        "retrieve": RETAIL_READ,
+        "create": ("retail", "edit"),
+        "update": ("retail", "edit"),
+        "partial_update": ("retail", "edit"),
+        "destroy": ("retail", "edit"),
+    }
+
+
+class SalesmanCommissionSettlementViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
+    """سداد عمولة مندوب من الخزينة (ه٢): إنشاء السند يُرحّله.
+
+    الترحيل في الخدمة نفسها التي تستخدمها الاختبارات: مدين حساب العمولة
+    المستحقة / دائن الخزينة، ولا يتجاوز المستحق للمندوب.
+    """
+
+    queryset = SalesmanCommissionSettlement.objects.select_related(
+        "salesman", "treasury_account", "branch", "journal_entry"
+    ).all()
+    serializer_class = SalesmanCommissionSettlementSerializer
+    filter_backends = [SearchFilter]
+    search_fields = ["number", "salesman__username", "salesman__full_name_ar"]
+    http_method_names = ["get", "post", "head", "options"]
+    permission_map = {
+        "list": RETAIL_READ,
+        "retrieve": RETAIL_READ,
+        "create": ("retail", "post"),
+    }
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        qs = filter_by_date_range(qs, self.request, "settlement_date")
+        return self.apply_branch_filter(qs)
+
+    def create(self, request, *args, **kwargs):
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        fill_branch(serializer, self)
+        settlement = serializer.save(company=self.get_company(), created_by=request.user)
+        try:
+            post_commission_settlement(settlement, created_by=request.user)
+        except ValueError as exc:
+            settlement.delete()
+            return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(self.get_serializer(settlement).data, status=status.HTTP_201_CREATED)

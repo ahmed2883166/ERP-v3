@@ -1397,3 +1397,79 @@ class AccountingSettings(models.Model):
 
     def __str__(self):
         return f"إعدادات محاسبية — {self.company}"
+
+
+class RecurringJournalTemplate(models.Model):
+    """قالب قيد متكرر (ه١): بنود ثابتة تُولَّد قيدًا في مواعيدها.
+
+    التوليد الافتراضي **مسودة**: المحاسب يراجعها ويُرحّلها، فلا يدخل الدفاتر
+    قيد لم تره عين. والقالب الذي يختار «ترحيل تلقائي» يُرحَّل عند التوليد.
+    """
+
+    class Frequency(models.TextChoices):
+        WEEKLY = "weekly", "أسبوعي"
+        MONTHLY = "monthly", "شهري"
+
+    company = models.ForeignKey(
+        "core.Company", on_delete=models.CASCADE, verbose_name="الشركة", related_name="recurring_journal_templates"
+    )
+    branch = models.ForeignKey(
+        "core.Branch",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        verbose_name="الفرع",
+        related_name="recurring_journal_templates",
+    )
+    name = models.CharField("اسم القالب", max_length=200)
+    description = models.CharField("بيان القيد", max_length=500, blank=True)
+    frequency = models.CharField("الدورية", max_length=10, choices=Frequency.choices, default=Frequency.MONTHLY)
+    start_date = models.DateField("تاريخ البداية")
+    end_date = models.DateField("تاريخ النهاية", null=True, blank=True)
+    day_of_month = models.PositiveSmallIntegerField("يوم الشهر", null=True, blank=True)
+    weekday = models.PositiveSmallIntegerField("يوم الأسبوع (٠=الاثنين)", null=True, blank=True)
+    auto_post = models.BooleanField("ترحيل تلقائي", default=False)
+    is_active = models.BooleanField("نشط", default=True)
+    last_generated_on = models.DateField("آخر تاريخ توليد", null=True, blank=True)
+    created_by = models.ForeignKey(
+        "core.User",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        verbose_name="أنشأه",
+        related_name="recurring_journal_templates",
+    )
+    created_at = models.DateTimeField("تاريخ الإنشاء", auto_now_add=True)
+
+    class Meta:
+        verbose_name = "قالب قيد متكرر"
+        verbose_name_plural = "قوالب القيود المتكررة"
+        ordering = ["name"]
+
+    def __str__(self):
+        return self.name
+
+
+class RecurringJournalTemplateLine(models.Model):
+    """بند في قالب قيد متكرر: حساب ومبلغ واتجاه."""
+
+    class Side(models.TextChoices):
+        DEBIT = "debit", "مدين"
+        CREDIT = "credit", "دائن"
+
+    template = models.ForeignKey(
+        RecurringJournalTemplate, on_delete=models.CASCADE, related_name="lines", verbose_name="القالب"
+    )
+    account = models.ForeignKey(
+        "accounting.ChartOfAccount", on_delete=models.PROTECT, verbose_name="الحساب", related_name="+"
+    )
+    side = models.CharField("الاتجاه", max_length=6, choices=Side.choices, default=Side.DEBIT)
+    amount = models.DecimalField("المبلغ", max_digits=15, decimal_places=2, default=Decimal("0"))
+    note = models.CharField("ملاحظة", max_length=200, blank=True)
+
+    class Meta:
+        verbose_name = "بند قالب قيد متكرر"
+        verbose_name_plural = "بنود قوالب القيود المتكررة"
+
+    def __str__(self):
+        return f"{self.template_id}: {self.account_id} {self.side} {self.amount}"

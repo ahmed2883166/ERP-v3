@@ -37,8 +37,14 @@ class BranchlessUserMessageTests(TestCase):
             username="no-branch", password="pass12345", role=User.Role.VIEWER, company=cls.company, branch=None
         )
         assign_role(cls.branchless, viewer_role, cls.company, None)
-        # دور غير «مشاهدة فقط»: قرار ٣٠/١٢ منع المشاهد من قائمة المستخدمين،
-        # فالغرض هنا فحص نطاق الفرع لا دور المشاهد.
+        # دور يملك إدارة المستخدمين: قرار ٢/١ حصر القائمة في المدير وإدارة
+        # المستخدمين، فالغرض هنا فحص نطاق الفرع — والمستخدم يجب أن يعدّي
+        # طبقة الصلاحية أولًا ليكون الفحص عن النطاق لا عن المنع.
+        manage_role = Role.objects.create(company=cls.company, code="users_manager", name_ar="إدارة المستخدمين")
+        for action in ("view", "manage"):
+            RolePermission.objects.create(
+                role=manage_role, permission=Permission.objects.get(module__code="core", action=action)
+            )
         cls.branch_user = User.objects.create_user(
             username="with-branch",
             password="pass12345",
@@ -46,7 +52,7 @@ class BranchlessUserMessageTests(TestCase):
             company=cls.company,
             branch=cls.branch,
         )
-        assign_role(cls.branch_user, viewer_role, cls.company, cls.branch)
+        assign_role(cls.branch_user, manage_role, cls.company, cls.branch)
 
     def _client(self, user):
         client = APIClient()

@@ -22,6 +22,7 @@ from .serializers import (
 )
 from .services import (
     merge_parties,
+    merge_preview,
     adjust_customer_opening_balance,
     adjust_supplier_opening_balance,
     create_customer_with_opening,
@@ -147,6 +148,8 @@ class CustomerViewSet(AuditLogMixin, CompanyScopedMixin, viewsets.ModelViewSet):
         "partial_update": ("partners", "edit"),
         "adjust_opening_balance": ("partners", "edit"),
         "merge": ("partners", "edit"),
+        # معاينة الدمج تقرأ نفس صلاحية التنفيذ: تعرض ما سينتقل قبل التأكيد.
+        "merge_preview": ("partners", "edit"),
     }
 
     def update(self, request, *args, **kwargs):
@@ -154,6 +157,22 @@ class CustomerViewSet(AuditLogMixin, CompanyScopedMixin, viewsets.ModelViewSet):
         if error is not None:
             return error
         return super().update(request, *args, **kwargs)
+
+    @action(detail=True, methods=["get"], url_path="merge-preview")
+    def merge_preview(self, request, pk=None):
+        """ما سيتنقل في الدمج قبل تنفيذه (ه١٤): مستندات · أرصدة · جهات اتصال · تعارضات."""
+        primary = self.get_object()
+        duplicate_id = request.query_params.get("duplicate")
+        if not duplicate_id:
+            return Response({"detail": "حدّد الطرف المكرر (duplicate)."}, status=status.HTTP_400_BAD_REQUEST)
+        duplicate = self.get_queryset().filter(pk=duplicate_id).first()
+        if duplicate is None:
+            return Response({"detail": "الطرف المكرر غير موجود في شركتك."}, status=status.HTTP_404_NOT_FOUND)
+        try:
+            return Response(merge_preview(primary, duplicate))
+        except ValidationError as exc:
+            detail = exc.detail[0] if isinstance(exc.detail, list) else exc.detail
+            return Response({"detail": str(detail)}, status=status.HTTP_400_BAD_REQUEST)
 
     @action(detail=True, methods=["post"])
     def merge(self, request, pk=None):
@@ -257,6 +276,8 @@ class SupplierViewSet(AuditLogMixin, CompanyScopedMixin, viewsets.ModelViewSet):
         "partial_update": ("partners", "edit"),
         "adjust_opening_balance": ("partners", "edit"),
         "merge": ("partners", "edit"),
+        # معاينة الدمج تقرأ نفس صلاحية التنفيذ: تعرض ما سينتقل قبل التأكيد.
+        "merge_preview": ("partners", "edit"),
     }
 
     def update(self, request, *args, **kwargs):
@@ -264,6 +285,22 @@ class SupplierViewSet(AuditLogMixin, CompanyScopedMixin, viewsets.ModelViewSet):
         if error is not None:
             return error
         return super().update(request, *args, **kwargs)
+
+    @action(detail=True, methods=["get"], url_path="merge-preview")
+    def merge_preview(self, request, pk=None):
+        """ما سيتنقل في الدمج قبل تنفيذه (ه١٤): مستندات · أرصدة · جهات اتصال · تعارضات."""
+        primary = self.get_object()
+        duplicate_id = request.query_params.get("duplicate")
+        if not duplicate_id:
+            return Response({"detail": "حدّد الطرف المكرر (duplicate)."}, status=status.HTTP_400_BAD_REQUEST)
+        duplicate = self.get_queryset().filter(pk=duplicate_id).first()
+        if duplicate is None:
+            return Response({"detail": "الطرف المكرر غير موجود في شركتك."}, status=status.HTTP_404_NOT_FOUND)
+        try:
+            return Response(merge_preview(primary, duplicate))
+        except ValidationError as exc:
+            detail = exc.detail[0] if isinstance(exc.detail, list) else exc.detail
+            return Response({"detail": str(detail)}, status=status.HTTP_400_BAD_REQUEST)
 
     @action(detail=True, methods=["post"])
     def merge(self, request, pk=None):

@@ -44,6 +44,12 @@ class ViewerUsersListTests(TestCase):
         self.assertEqual(response.status_code, 403, response.content)
         self.assertIn("مدير النظام", response.json()["detail"])
 
+    def test_accountant_cannot_list_users(self):
+        """قرار ٢/١: القائمة للمدير وإدارة المستخدمين فقط، لا لكل من يملك core:view."""
+        accountant = self._user("acc_x", User.Role.ACCOUNTANT, seed_default_roles(self.company))
+        response = self._client(accountant).get(f"{URL}?company={self.company.pk}")
+        self.assertEqual(response.status_code, 403, response.content)
+
     def test_manager_and_hr_can_list_users(self):
         for user in (self.admin, self.hr):
             response = self._client(user).get(f"{URL}?company={self.company.pk}")

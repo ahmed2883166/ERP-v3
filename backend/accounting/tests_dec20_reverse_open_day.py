@@ -50,6 +50,9 @@ class ReverseIntoFirstOpenDayTests(TestCase):
             created_by=self.user,
         )
 
+    # «النهاردة» مثبتة داخل ٢٠٢٦ المقفلة: بلا تثبيت يصبح يوم التشغيل في
+    # سنة تالية مفتوحة، فيقع العكس فيها بدل أول يوم مفتوح من ٢٠٢٧.
+    @override_settings(TEST_TODAY=datetime.date(2026, 12, 20))
     def test_reversal_moves_to_first_open_day_when_the_caller_asks_explicitly(self):
         # قفل كل فترات ٢٠٢٦ (ومنها «اليوم» في هذا الاختبار) مع ترك ٢٠٢٧ مفتوحة.
         Period.objects.filter(fiscal_year__company=self.company, fiscal_year__start_date__year=2026).update(

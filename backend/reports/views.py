@@ -152,6 +152,18 @@ class _ReportView(APIView):
         return year, None
 
 
+class _FinancialStatementView(_ReportView):
+    """قائمة مالية: أرقام الشركة كاملة — صلاحية مستقلة عن «عرض التقارير».
+
+    `reports:view` تعني «يفتح التقارير»، ولا تعني «يقرأ الميزانية وقائمة
+    الدخل». الميزانية العمومية وقائمة الدخل وحقوق الملكية والتدفقات
+    النقدية وميزان المراجعة المقارن تُقرأ بـ`reports:view_financials`،
+    وهي لا تأتي مع حزمة العرض العامة (دور «مشاهدة فقط» لا يملكها).
+    """
+
+    permission_map = {"get": ("reports", "view_financials")}
+
+
 class SubcontractorPayablesView(_ReportView):
     """التزامات مقاولي الباطن (2000 + المحجوز 2300) — قراءة فقط."""
 
@@ -325,7 +337,7 @@ class StockLedgerView(_ReportView):
         return self._respond(request, "stock-ledger", payload)
 
 
-class IncomeStatementView(_ReportView):
+class IncomeStatementView(_FinancialStatementView):
     def get(self, request):
         company, err = _get_company(request)
         if err:
@@ -348,7 +360,7 @@ class IncomeStatementView(_ReportView):
         return self._respond(request, "income-statement", payload)
 
 
-class BalanceSheetView(_ReportView):
+class BalanceSheetView(_FinancialStatementView):
     def get(self, request):
         company, err = _get_company(request)
         if err:
@@ -371,7 +383,7 @@ class BalanceSheetView(_ReportView):
         return self._respond(request, "balance-sheet", payload)
 
 
-class EquityStatementView(_ReportView):
+class EquityStatementView(_FinancialStatementView):
     """قائمة التغيرات في حقوق الملكية — مكوّناتها وحركات الفترة."""
 
     def get(self, request):
@@ -385,7 +397,7 @@ class EquityStatementView(_ReportView):
         return self._respond(request, "equity-statement", payload)
 
 
-class TrialBalanceComparisonView(_ReportView):
+class TrialBalanceComparisonView(_FinancialStatementView):
     """ميزان المراجعة مع سنة المقارنة — بدون compare_year يرجع الميزان العادي."""
 
     def get(self, request):
@@ -417,7 +429,7 @@ class TrialBalanceComparisonView(_ReportView):
         return self._respond(request, "trial-balance", payload)
 
 
-class CashFlowView(_ReportView):
+class CashFlowView(_FinancialStatementView):
     """قائمة التدفقات النقدية (الطريقة المباشرة) — مع سنة المقارنة اختياريًا."""
 
     def get(self, request):
@@ -442,7 +454,7 @@ class CashFlowView(_ReportView):
         return self._respond(request, "cash-flow", payload)
 
 
-class CashFlowIndirectView(_ReportView):
+class CashFlowIndirectView(_FinancialStatementView):
     """قائمة التدفقات النقدية بالطريقة غير المباشرة — ومطابقتها مع المباشرة."""
 
     def get(self, request):

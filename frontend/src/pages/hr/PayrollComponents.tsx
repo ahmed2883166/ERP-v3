@@ -11,6 +11,7 @@ import {
 } from "../../api";
 import { useAuth } from "../../auth";
 import { ListFilters } from "../../components/ListFilters";
+import { SectionTabs } from "../../components/SectionTabs";
 import { usePermissions } from "../../permissions";
 import {
   accountPathLabel,
@@ -24,7 +25,6 @@ import {
   PageHeader,
   useLoad, CreateLink } from "../../components/ui";
 import {
-  COMPONENT_KIND_LABELS,
   COMPONENT_METHOD_LABELS,
   isSystemComponent,
   kindLabel,
@@ -68,7 +68,8 @@ export default function PayrollComponentsPage() {
   }, [location.pathname, location.state, navigate]);
 
   const [search, setSearch] = useState("");
-  const [kind, setKind] = useState("");
+  // تابان بدل فلتر النوع: استحقاقات · استقطاعات (حصة صاحب العمل تظهر في الاثنين).
+  const [tab, setTab] = useState<"earning" | "deduction">("earning");
   const [method, setMethod] = useState("");
   const [link, setLink] = useState<LinkFilter>("all");
   const [status, setStatus] = useState<StatusFilter>("all");
@@ -97,6 +98,17 @@ export default function PayrollComponentsPage() {
     components.setData(await hrApi.payrollComponents.list(companyId ?? 0));
   };
 
+  /** بند ينتمي للتاب المفتوح: حصة صاحب العمل تظهر في الاثنين. */
+  const inTab = (component: PayrollComponent) =>
+    tab === "earning"
+      ? component.kind === "earning" || component.kind === "employer_share"
+      : component.kind === "deduction" || component.kind === "employer_share";
+
+  const tabRows = useMemo(
+    () => (components.data ?? []).filter(inTab),
+    [components.data, tab],
+  );
+
   const rows = useMemo(() => {
     const needle = normalize(search);
     return (components.data ?? []).filter((component) => {
@@ -104,7 +116,7 @@ export default function PayrollComponentsPage() {
         const haystack = normalize(`${component.code} ${component.name_ar}`);
         if (!haystack.includes(needle)) return false;
       }
-      if (kind && component.kind !== kind) return false;
+      if (!inTab(component)) return false;
       if (method && component.method !== method) return false;
       const system = isSystemComponent(component);
       if (link === "system" && !system) return false;
@@ -113,9 +125,10 @@ export default function PayrollComponentsPage() {
       if (status === "inactive" && component.is_active !== false) return false;
       return true;
     });
-  }, [components.data, search, kind, method, link, status]);
+  }, [components.data, search, tab, method, link, status]);
 
-  const total = (components.data ?? []).length;
+  // العدد المعروض يخص التاب المفتوح، لا كل البنود.
+  const total = tabRows.length;
 
   /** الحساب المحاسبي لكل بند: حساب المصروف للاستحقاق، وحساب الالتزام
    *  للاستقطاع، والاثنان لحصة صاحب العمل. */
@@ -128,11 +141,10 @@ export default function PayrollComponentsPage() {
     return ids.map((id) => (id ? accountById.get(id) ?? null : null));
   };
   const filtering =
-    search.trim() !== "" || kind !== "" || method !== "" || link !== "all" || status !== "all";
+    search.trim() !== "" || method !== "" || link !== "all" || status !== "all";
 
   const resetFilters = () => {
     setSearch("");
-    setKind("");
     setMethod("");
     setLink("all");
     setStatus("all");
@@ -167,6 +179,16 @@ export default function PayrollComponentsPage() {
       )}
       <ErrorBox message={actionError} />
 
+      <SectionTabs
+        tabs={[
+          { key: "earning", label: "استحقاقات" },
+          { key: "deduction", label: "استقطاعات" },
+        ]}
+        active={tab}
+        onChange={setTab}
+        idPrefix="payroll-component"
+        ariaLabel="أقسام بنود المرتب"
+      />
       <Card>
         <div style={{ marginBottom: "0.75rem" }}>
           {canCreate && (
@@ -191,17 +213,6 @@ export default function PayrollComponentsPage() {
             marginBottom: "0.75rem",
           }}
         >
-          <label className="field" style={{ minWidth: "10rem" }}>
-            <span>النوع</span>
-            <select value={kind} onChange={(e) => setKind(e.target.value)}>
-              <option value="">— الكل —</option>
-              {Object.entries(COMPONENT_KIND_LABELS).map(([value, label]) => (
-                <option key={value} value={value}>
-                  {label}
-                </option>
-              ))}
-            </select>
-          </label>
           <label className="field" style={{ minWidth: "12rem" }}>
             <span>طريقة الحساب</span>
             <select value={method} onChange={(e) => setMethod(e.target.value)}>

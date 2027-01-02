@@ -694,3 +694,44 @@ def refresh_country_reference_data(company):
             account.save(update_fields=["name_ar", "kind", "statement_class"])
     seed_tax_codes(company)
     seed_wht_rates(company)
+
+
+SELF_APPROVAL_LOCKED_NOTICE = "بقى عندك مستخدمين — الاعتماد الذاتي اتقفل. تقدر تفتحه من إعدادات الشركة."
+
+
+def enforce_self_approval_on_second_user(company, *, actor=None):
+    """أول مستخدم ثانٍ نشط يُفعّل منع الاعتماد الذاتي تلقائيًا.
+
+    التثبيت ينشئ مستخدمًا واحدًا، والمنع وقتها كان يوقف أول فاتورة بيع عند
+    عميل بشخص واحد — فيبدأ التثبيت بالمنع مطفأ. أول ما تدخل شركة فيها
+    مستخدم ثانٍ نشط، الحماية ترجع لوحدها: الشركة لم تعد شخصًا واحدًا، ووجود
+    منشئ ومعتمِد منفصلين صار ممكنًا. الإعداد يبقى قابلًا للفتح من إعدادات
+    الشركة، والتغيير يُسجَّل في التدقيق لأنه غيّر سياسة اعتماد بالنيابة عن
+    المالك.
+
+    يرجع True حين قلبه فعلًا (لتُعرض للمدير رسالة واضحة)، وFalse إن لم
+    يلزم تغيير.
+    """
+    from .models import User  # noqa: PLC0415 — تفادي دورة استيراد مع موديولات الشركة
+
+    if company is None or company.prevent_self_approval:
+        return False
+    if User.objects.filter(company=company, is_active=True).count() < 2:
+        return False
+    company.prevent_self_approval = True
+    company.save(update_fields=["prevent_self_approval"])
+    from audit.services import log_action
+
+    log_action(
+        user=actor if getattr(actor, "pk", None) else None,
+        company=company,
+        action="update",
+        resource_type="company",
+        object_id=company.pk,
+        label=company.name,
+        details={
+            "changes": {"prevent_self_approval": {"old": False, "new": True}},
+            "reason": "مستخدم ثانٍ نشط في الشركة: منع الاعتماد الذاتي فُعّل تلقائيًا.",
+        },
+    )
+    return True

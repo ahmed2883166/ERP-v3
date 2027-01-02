@@ -20,7 +20,7 @@ from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from django.db.models import Q, Sum
 from django.utils import timezone
 
-from .models import EmployeeLoan, PayrollCycle, PayrollResult
+from .models import EMPLOYEE_ORDER, EmployeeLoan, PayrollCycle, PayrollResult
 from printing.documents import logo_data_uri
 
 # أطوال الآيبان المعتمدة (ISO 13616) — الدول التي يتعامل معها النظام
@@ -360,7 +360,7 @@ def payslip_rows(
             "employee__department",
         )
         .prefetch_related("lines")
-        .order_by("employee__code", "employee_id")
+        .order_by(*EMPLOYEE_ORDER, "employee_id")
     )
     if branch is not None:
         # نتيجة بلقطة فرع تتبع فرعها، والنتائج القديمة بلا لقطة تتبع فرع الموظف.
@@ -1253,7 +1253,7 @@ def bonus_run_sheet(run) -> dict:
     company = run.company
     is_percent = run.calculation == run.Calculation.PERCENT_BASIC
     percent = Decimal(str(run.value or 0))
-    lines = run.lines.select_related("employee").order_by("employee__code", "employee_id")
+    lines = run.lines.select_related("employee").order_by(*EMPLOYEE_ORDER, "employee_id")
     rows = []
     total_amount = Decimal("0")
     total_basic = Decimal("0")

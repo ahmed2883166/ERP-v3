@@ -55,6 +55,7 @@ from treasury.models import TreasuryAccount, TreasuryTransaction
 from treasury.services import post_treasury_transaction
 
 from .models import (
+    EMPLOYEE_ORDER,
     AttendanceRecord,
     BonusLine,
     BonusRun,
@@ -739,7 +740,7 @@ def preview_payroll_cycle(cycle_id, actor=None):
                 PayrollResult.objects.filter(cycle=cycle)
                 .select_related("employee")
                 .prefetch_related("lines")
-                .order_by("employee__code")
+                .order_by(*EMPLOYEE_ORDER)
             ):
                 rows.append(
                     {
@@ -4114,6 +4115,40 @@ def seed_default_components(company):
             ),
         ]
     )
+    # بنود قياسية جاهزة لكل شركة جديدة (طلب أحمد ٨:١١ م): تعريف بنود فقط —
+    # بلا مبالغ وبلا إسناد تلقائي للموظفين. المستخدم يعدّلها أو يحذفها من
+    # شاشة بنود المرتب، والكشوف (الإضافي/العلاوة/بدل العطات) تُبنى عليها.
+    specs.extend(
+        [
+            (
+                "OVERTIME",
+                "إضافي / ساعات إضافية",
+                PayrollComponent.Kind.EARNING,
+                PayrollComponent.Method.PER_HOUR,
+                accounts["payable"],
+                accounts["expense"],
+            ),
+            (
+                "ALLOWANCE",
+                "علاوة",
+                PayrollComponent.Kind.EARNING,
+                PayrollComponent.Method.PERCENT_BASIC,
+                accounts["payable"],
+                accounts["expense"],
+            ),
+            (
+                "HOLIDAY-ALLOW",
+                "بدل عطلات",
+                PayrollComponent.Kind.EARNING,
+                PayrollComponent.Method.PER_DAY,
+                accounts["payable"],
+                accounts["expense"],
+            ),
+        ]
+    )
+    # البنود القياسية التلاتة (إضافي/علاوة/بدل عطلات) تُصرف في كشوف مستقلة،
+    # مش مع المرتب — قرار أحمد ٨:١١ م.
+    separate_codes = {"OVERTIME", "ALLOWANCE", "HOLIDAY-ALLOW"}
     for code, name, kind, method, payable, expense in specs:
         component, was_created = PayrollComponent.objects.get_or_create(
             company=company,
@@ -4123,6 +4158,7 @@ def seed_default_components(company):
                 "kind": kind,
                 "method": method,
                 "default_value": Decimal("0"),
+                "payout_mode": "separate" if code in separate_codes else "payroll",
                 "payable_account": payable,
                 "expense_account": expense,
             },
@@ -4831,10 +4867,13 @@ def _auto_assignable_components(company_id):
     بالبدلات. المكافأة تُصرف بدورة مكافآت أو سجل مكافأة، لا بإسناد دائم.
     """
     bonus_codes = tuple(code for code, _name, _method in BONUS_TYPE_SPECS)
+    # وبنود «كشف منفصل» (إضافي/علاوة/بدل عطلات) خارج الإسناد التلقائي:
+    # تُصرف في كشوفها المستقلة، لا سطرًا شهريًا في كل قسيمة (قرار أحمد ٨:١١ م).
     return (
         PayrollComponent.objects.filter(company_id=company_id, is_active=True)
         .exclude(method__in=STATUTORY_COMPONENT_METHODS)
         .exclude(code__in=bonus_codes)
+        .exclude(payout_mode="separate")
     )
 
 

@@ -5,7 +5,7 @@
 // الشاشة تبقى كما هي؛ هذا المكوّن للورق المطبوع فقط.
 
 import { PrintPreview, type PrintDocType, type PrintPaper } from "./PrintPreview";
-import { fmtDateArLong } from "../datesAr";
+import { fmtDateDMY } from "../dates";
 import { todayISO } from "../dates";
 
 export interface ReportPrintSection {
@@ -22,7 +22,6 @@ export function ReportPrint({
   docType,
   title,
   period,
-  note,
   sections,
   paper = "a4",
   onClose,
@@ -31,7 +30,7 @@ export function ReportPrint({
   title: string;
   /** الفترة بالعربي، مثل «1 نوفمبر 2026 ← 30 نوفمبر 2026». */
   period?: string;
-  /** ملاحظة تُطبع تحت الجداول (شرح التقرير أو نطاقه). */
+  /** ملاحظة اختيارية — لم تعد تُطبع (فوتر الطباعة تاريخ وساعة بس، ٨:١٨ م). */
   note?: string;
   sections: ReportPrintSection[];
   paper?: PrintPaper;
@@ -43,18 +42,25 @@ export function ReportPrint({
       docType={docType}
       paper={paper}
       title={title}
-      printDate={fmtDateArLong(todayISO())}
+      printDate={fmtDateDMY(todayISO())}
       meta={meta}
       onClose={onClose}
     >
       {sections.map((section, index) => (
         <div key={`${section.title ?? "section"}-${index}`} style={{ marginBottom: "0.6rem" }}>
           {section.title && <h3 className="card-subtitle">{section.title}</h3>}
-          <table className="table dense">
+          <table className="table dense report-print-table">
             <thead>
               <tr>
                 {section.columns.map((column, i) => (
-                  <th key={`${column}-${i}`} className={i >= (section.numericFrom ?? 1) ? "num" : undefined}>
+                  <th
+                    key={`${column}-${i}`}
+                    className={[
+                      i >= (section.numericFrom ?? 1) ? "num" : "",
+                      i === 0 ? "report-print-serial" : "",
+                      i === 1 ? "report-print-name" : "",
+                    ].filter(Boolean).join(" ") || undefined}
+                  >
                     {column}
                   </th>
                 ))}
@@ -71,7 +77,11 @@ export function ReportPrint({
                   {row.map((cell, cellIndex) => (
                     <td
                       key={cellIndex}
-                      className={cellIndex >= (section.numericFrom ?? 1) ? "num" : undefined}
+                      className={[
+                        cellIndex >= (section.numericFrom ?? 1) ? "num" : "",
+                        cellIndex === 0 ? "report-print-serial" : "",
+                        cellIndex === 1 ? "report-print-name" : "",
+                      ].filter(Boolean).join(" ") || undefined}
                     >
                       {cell}
                     </td>
@@ -96,7 +106,6 @@ export function ReportPrint({
           </table>
         </div>
       ))}
-      {note && <p className="muted small">{note}</p>}
     </PrintPreview>
   );
 }

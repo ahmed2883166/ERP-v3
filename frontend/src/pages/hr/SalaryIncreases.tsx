@@ -19,6 +19,12 @@ import {
   type EligibilityMove,
 } from "../../components/EligibilityMoves";
 import { useDefaultBranch } from "../../hooks/useDefaultBranch";
+import {
+  EMPLOYEE_NAME_WIDTH,
+  hireDateOf,
+  serialMap,
+  sortByHireDate,
+} from "./employeeTable";
 import { usePermissions } from "../../permissions";
 import {
   Card,
@@ -394,10 +400,14 @@ export default function SalaryIncreasesPage() {
   const excludedRows = [...manualExcluded, ...ruleExcluded];
   // نقل أوتوماتيك: أي مستحق تتشال علامته ينتقل فورًا لتاب «غير المستحقين»،
   // ويرجع لتاب «المستحقون» أول ما تترجع العلامة (قرار أحمد ٢٨/١٢).
-  const tableRows =
+  const tableRows = sortByHireDate(
     employeeTab === "eligible"
       ? eligibleRows.filter((emp) => selected.includes(emp.id))
-      : excludedRows.map((row) => row.employee);
+      : excludedRows.map((row) => row.employee),
+    (emp) => hireDateOf(emp),
+  );
+  // مسلسل الصف الظاهر (طلب أحمد ٧:٢٣ م): ١..ن على ترتيب تاريخ التعيين.
+  const tableSerials = serialMap(tableRows, (emp) => emp.id);
 
   /** قيمة الزيادة لموظف: نسبة من أساسه أو مبلغ ثابت — نفس حساب الخادم. */
   const increaseOf = (basic: number) => {
@@ -657,6 +667,13 @@ export default function SalaryIncreasesPage() {
                   dense
                   columns={[
                     {
+                      key: "serial",
+                      header: "#",
+                      className: "nowrap",
+                      width: "2.5rem",
+                      render: (emp: Employee) => tableSerials.get(emp.id) ?? "",
+                    },
+                    {
                       key: "pick",
                       header: "☑",
                       className: "nowrap",
@@ -712,7 +729,7 @@ export default function SalaryIncreasesPage() {
                           },
                         ]
                       : []),
-                    { key: "name", header: "اسم الموظف", text: true, render: (emp: Employee) => emp.full_name_ar },
+                    { key: "name", header: "اسم الموظف", text: true, width: EMPLOYEE_NAME_WIDTH, render: (emp: Employee) => emp.full_name_ar },
                     {
                       key: "basic",
                       header: "الأساسي الحالي",
@@ -751,7 +768,9 @@ export default function SalaryIncreasesPage() {
                   emptyMessage="لا موظفين مطابقين للفلاتر."
                   tableClassName="table--excel table--mobile-cards"
                   footer={[
+                    "",
                     `متحدد ${selectedEmployees.length} من ${poolRows.length}`,
+                    "",
                     "",
                     "",
                     "",

@@ -1,8 +1,8 @@
-// قسائم الرواتب والتحويل البنكي — اختيار الدورة، معاينة القسائم، وتنزيل الملفات.
+// قسائم الرواتب والتحويل البنكي — اختيار الكشف، معاينة القسائم، وتنزيل الملفات.
 //
 // القسيمة تُعرض صفحة طباعة من الخادم (نفس بيانات الشاشة) وتُطبع/تُحفظ PDF
 // من نافذة طباعة المتصفح — لا محرك PDF خادمي ثانٍ (printing/models.py).
-// ملف التحويل البنكي (Excel/CSV) لا يُنزّل إلا من دورة معتمدة على الأقل.
+// ملف التحويل البنكي (Excel/CSV) لا يُنزّل إلا من كشف معتمدة على الأقل.
 // كل جدول هنا عبر DataTable الموحد (components/ui.tsx) وكل مبلغ عبر fmtMoney.
 import { useEffect, useState } from "react";
 import {
@@ -45,7 +45,7 @@ const STATUS_LABELS: Record<string, string> = {
 
 const BANK_READY = new Set(["approved", "posted", "paid"]);
 
-/** لون شارة حالة الدورة — نفس تدرّج شاشة دورات المرتبات. */
+/** لون شارة حالة الكشف — نفس تدرّج شاشة كشوف المرتبات. */
 const STATUS_TONE: Record<string, BadgeTone> = {
   draft: "grey",
   calculated: "blue",
@@ -152,7 +152,7 @@ export default function PayslipsPage() {
   };
   const currency = payslips.data?.company.currency ?? bank.data?.currency ?? "";
 
-  // رابط كشف المرتبات المجمّع — نفس فلتر الدورة/القسم/الموظف الظاهر.
+  // رابط كشف المرتبات المجمّع — نفس فلتر الكشف/القسم/الموظف الظاهر.
   const registerUrl = cycleId
     ? `/api/hr/payroll-cycles/${cycleId}/payslips/register/${departmentId ? `?department=${departmentId}` : ""}`
     : null;
@@ -243,20 +243,20 @@ export default function PayslipsPage() {
     <>
       <PageHeader
         title="قسائم الرواتب والتحويل البنكي"
-        subtitle="قسيمة راتب لكل موظف في الدورة، وملف تحويل بنكي Excel/CSV مع فحص الآيبان."
+        subtitle="قسيمة راتب لكل موظف في الكشف، وملف تحويل بنكي Excel/CSV مع فحص الآيبان."
       />
 
-      <Card title="اختيار الدورة">
+      <Card title="اختيار الكشف">
         {cycles.loading ? (
           <Loading />
         ) : cycles.error ? (
           <ErrorBox message={cycles.error} />
         ) : (cycles.data ?? []).length === 0 ? (
-          <EmptyState title="لا توجد دورات مرتبات بعد — أنشئ دورة واحسبها من صفحة دورات المرتبات." />
+          <EmptyState title="لا توجد كشوف مرتبات بعد — أنشئ كشف واحسبها من صفحة كشوف المرتبات." />
         ) : (
           <div className="form-grid">
             <label>
-              دورة المرتبات
+              كشف المرتبات
               <select
                 value={cycleId ?? ""}
                 onChange={(e) => {
@@ -337,7 +337,7 @@ export default function PayslipsPage() {
                   طباعة / حفظ PDF
                 </Button>
                 {/* كشف مجمّع: كل الموظفين سطورًا في جدول واحد — القسيمة الفردية
-                    تبقى كما هي (قرار أحمد ٢٧/١٢). نفس الدورة ونفس الفلتر. */}
+                    تبقى كما هي (قرار أحمد ٢٧/١٢). نفس الكشف ونفس الفلتر. */}
                 <Button variant="outline-secondary" type="button"
                   onClick={() => { if (registerUrl) window.open(registerUrl, "_blank", "noopener"); }}
                   title="كشف واحد بكل الموظفين للطباعة والتوقيع"
@@ -376,7 +376,7 @@ export default function PayslipsPage() {
                 columns={payslipColumns}
                 rows={payslips.data?.payslips ?? []}
                 rowKey={(p) => p.employee.id}
-                emptyMessage="لا توجد نتائج احتساب في هذه الدورة — احسب الدورة أولًا."
+                emptyMessage="لا توجد نتائج احتساب في هذه الكشف — احسب الكشف أولًا."
                 tableClassName="table--mobile-cards"
               />
             </>
@@ -394,19 +394,19 @@ export default function PayslipsPage() {
             <>
               <div className="form-actions">
                 <Button variant="primary" type="button" disabled={!bankReady || busy !== null} onClick={() => void downloadBankFile("xlsx")}
-                  title={bankReady ? "" : "يُنزّل بعد اعتماد الدورة"}
+                  title={bankReady ? "" : "يُنزّل بعد اعتماد الكشف"}
                 >
                   {busy === "xlsx" ? "جارٍ التنزيل…" : "تنزيل Excel"}
                 </Button>
                 <Button variant="outline-secondary" type="button" disabled={!bankReady || busy !== null} onClick={() => void downloadBankFile("csv")}
-                  title={bankReady ? "" : "يُنزّل بعد اعتماد الدورة"}
+                  title={bankReady ? "" : "يُنزّل بعد اعتماد الكشف"}
                 >
                   {busy === "csv" ? "جارٍ التنزيل…" : "تنزيل CSV"}
                 </Button>
               </div>
               {!bankReady && (
                 <p className="muted small">
-                  ملف التحويل البنكي يُنزّل من دورة معتمدة على الأقل — اعتمد الدورة أولًا حتى لا يخرج ملف بأموال لم
+                  ملف التحويل البنكي يُنزّل من كشف معتمدة على الأقل — اعتمد الكشف أولًا حتى لا يخرج ملف بأموال لم
                   تُعتمد. المعاينة أدناه متاحة الآن.
                 </p>
               )}
@@ -430,7 +430,7 @@ export default function PayslipsPage() {
                 columns={bankColumns}
                 rows={bank.data?.rows ?? []}
                 rowKey={(row) => row.employee_code}
-                emptyMessage="لا توجد تحويلات في هذه الدورة."
+                emptyMessage="لا توجد تحويلات في هذه الكشف."
                 footer={
                   <tr>
                     <td>الإجمالي</td>

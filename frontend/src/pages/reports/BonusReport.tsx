@@ -1,5 +1,5 @@
-// تقرير المكافآت: سطر لكل مكافأة موظف داخل دورة مكافآت.
-// الفترة على فترة الصرف المستهدفة للدورة (الشهر اللي المكافأة تتحسب فيه)،
+// تقرير المكافآت: سطر لكل مكافأة موظف داخل كشف مكافآت.
+// الفترة على فترة الصرف المستهدفة للكشف (الشهر اللي المكافأة تتحسب فيه)،
 // والأرقام من سطور المكافأة المخزّنة نفسها — لا إعادة حساب.
 import { useState } from "react";
 import { apiGet, companyIdOf, fmtMoney, type Department, type Employee } from "../../api";
@@ -9,9 +9,10 @@ import { EmptyState } from "../../components/EmptyState";
 import { ReportEmpty } from "../../components/ReportEmpty";
 import { ReportPrint } from "../../components/ReportPrint";
 import { ReportToolbar } from "../../components/ReportToolbar";
+import { hireDateOf, serialMap, sortByHireDate } from "../hr/employeeTable";
 import { DateInput } from "../../components/DateInput";
 import { Button } from "../../components/Button";
-import { fmtPeriodArLong } from "../../datesAr";
+import { fmtDateDMY } from "../../dates";
 import { monthStart, today } from "../commercial";
 import { useDefaultBranch } from "../../hooks/useDefaultBranch";
 
@@ -58,7 +59,7 @@ const CALCULATIONS = [
 
 const STATUSES = [
   { value: "draft", label: "مسودة" },
-  { value: "approved", label: "معتمدة — بانتظار دورة مرتبات" },
+  { value: "approved", label: "معتمدة — بانتظار كشف مرتبات" },
   { value: "included", label: "أُدرجت في المرتبات" },
   { value: "cancelled", label: "ملغاة" },
 ];
@@ -99,12 +100,19 @@ export default function BonusReportPage() {
 
   const rep = useLoad<BonusData>(() => apiGet<BonusData>(`/reports/bonus-report/?${query}`), [query]);
   const report = rep.data;
+  const hireById = new Map<number, string>();
+  (employees.data ?? []).forEach((emp) => hireById.set(emp.id, hireDateOf(emp)));
+  const sortedBonusRows = sortByHireDate(
+    report?.rows ?? [],
+    (row) => hireById.get(row.employee_id) ?? "",
+  );
+  const bonusSerials = serialMap(sortedBonusRows, (row) => `${row.run_id}-${row.employee_id}`);
 
   return (
     <div>
       <PageHeader
         title="تقرير المكافآت"
-        subtitle="كل مكافأة موظف داخل دورة مكافآت: النوع والأساس والمبلغ والدورة وحالتها"
+        subtitle="كل مكافأة موظف داخل كشف مكافآت: النوع والأساس والمبلغ والكشف وحالتها"
       />
       <Card title="الفلاتر">
         <div className="form-grid">
@@ -193,54 +201,20 @@ export default function BonusReportPage() {
             {report.branch_name && <p className="muted small">الفرع: {report.branch_name}</p>}
             <DataTable
               columns={[
-                {
-                  key: "employee",
-                  header: "الموظف",
-                  emphasis: "name",
-                  wrap: true,
-                  render: (r) => (
-                    <span>
-                      {r.employee_name}
-                      <span className="muted small" style={{ display: "block" }}>
-                        {r.employee_code}
-                      </span>
-                    </span>
-                  ),
-                },
-                { key: "calculation_label", header: "النوع" },
-                {
-                  key: "basic",
-                  header: "الأساس",
-                  numeric: true,
-                  render: (r) => (r.basic ? fmtMoney(r.basic) : "—"),
-                },
-                { key: "amount", header: "المبلغ", numeric: true, emphasis: "total", render: (r) => fmtMoney(r.amount) },
-                { key: "run_title", header: "الدورة" },
-                { key: "run_status_label", header: "الحالة" },
+                { key: "serial", header: "م", className: "nowrap", render: (r) => bonusSerials.get(`${r.run_id}-${r.employee_id}`) ?? "" },
+                { key: "employee", header: "اسم الموظف", emphasis: "name", wrap: true, render: (r) => r.employee_name },
+                { key: "amount", header: "الحافز", numeric: true, emphasis: "total", render: (r) => fmtMoney(r.amount) },
               ]}
-              rows={report.rows}
+              rows={sortedBonusRows}
               rowKey={(r) => `${r.run_id}-${r.employee_id}`}
               searchable={false}
               tableClassName="table--mobile-cards"
-              renderDetailRow={(r) => (
-                <div className="muted small">
-                  البند: {r.component_name || "—"}
-                  {r.target_period_start && r.target_period_end
-                    ? ` · فترة الصرف: ${fmtPeriodArLong(r.target_period_start, r.target_period_end)}`
-                    : ""}
-                  {r.included_cycle_name ? ` · أُدرجت في دورة: ${r.included_cycle_name}` : ""}
-                </div>
-              )}
               footer={[
-                `الإجمالي (${report.totals.employee_count} موظف · ${report.totals.run_count} دورة)`,
                 "",
-                "",
+                `الإجمالي (${report.totals.employee_count} موظف · ${report.totals.run_count} كشف)`,
                 fmtMoney(report.totals.amount),
-                "",
-                "",
               ]}
             />
-            <p className="muted small">{report.basis_note}</p>
           </>
         )}
       </Card>
@@ -248,27 +222,21 @@ export default function BonusReportPage() {
         <ReportPrint
           docType="bonus_report"
           title="تقرير المكافآت"
-          period={fmtPeriodArLong(report.date_from, report.date_to)}
+          period={`${fmtDateDMY(report.date_from)} — ${fmtDateDMY(report.date_to)}`}
           note={report.basis_note}
           sections={[
             {
-              columns: ["الكود", "الموظف", "النوع", "الأساس", "المبلغ", "الدورة", "الحالة"],
-              rows: report.rows.map((r) => [
-                r.employee_code,
+              columns: ["م", "اسم الموظف", "الحافز", "التوقيع"],
+              rows: sortedBonusRows.map((r, index) => [
+                String(index + 1),
                 r.employee_name,
-                r.calculation_label,
-                r.basic ? fmtMoney(r.basic) : "—",
                 fmtMoney(r.amount),
-                r.run_title,
-                r.run_status_label,
+                "",
               ]),
               totalRow: [
                 "",
                 `الإجمالي (${report.totals.employee_count} موظف)`,
-                "",
-                "",
                 fmtMoney(report.totals.amount),
-                "",
                 "",
               ],
             },

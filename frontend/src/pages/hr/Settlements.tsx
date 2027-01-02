@@ -88,7 +88,7 @@ export default function SettlementsPage() {
     try {
       await hrApi.settlements.create({
         liability,
-        // جديد-م3: تخصيص السداد على دورة/شهر متاح للجهة أيضًا (2110/2210)
+        // جديد-م3: تخصيص السداد على كشف/شهر متاح للجهة أيضًا (2110/2210)
         // لا لصافي الموظفين وحده — بلا تخصيص لا يُعرف سداد أي شهر.
         cycle: cycle ? Number(cycle) : null,
         treasury_account: Number(treasuryAccount),
@@ -184,9 +184,9 @@ export default function SettlementsPage() {
               )}
             </label>
             <label className="field">
-              <span>الدورة (اختياري)</span>
+              <span>الكشف (اختياري)</span>
               <select value={cycle} onChange={(e) => setCycle(e.target.value)}>
-                <option value="">— بدون دورة محددة —</option>
+                <option value="">— بدون كشف محددة —</option>
                 {(cycles.data ?? []).map((c) => (
                   <option key={c.id} value={String(c.id)}>
                     {c.period_start} — {c.period_end} ({c.status})
@@ -250,7 +250,7 @@ export default function SettlementsPage() {
                 render: (s) => fmtDateDMY(s.settlement_date),
               },
               { key: "c2", header: "المبلغ", numeric: true, render: (s) => fmtMoney(s.amount) },
-              { key: "c3", header: "الدورة", render: (s) => s.cycle ?? "—" },
+              { key: "c3", header: "الكشف", render: (s) => s.cycle ?? "—" },
               { key: "c4", header: "البيان", render: (s) => s.description ?? "—" },
               {
                 key: "c5",

@@ -1,5 +1,5 @@
 // تقرير ضريبة كسب العمل حسب البلد (من النواة).
-// مصر: صف لكل موظف في كل دورة معتمدة (الإجمالي، الوعاء، الضريبة، الصافي).
+// مصر: صف لكل موظف في كل كشف معتمدة (الإجمالي، الوعاء، الضريبة، الصافي).
 // السعودية: لا ضريبة دخل على الرواتب — إشعار صريح بلا جدول صفري.
 import { useState } from "react";
 import { Link } from "react-router-dom";
@@ -89,7 +89,7 @@ export function PayrollTaxPage() {
         subtitle={
           country === "SA"
             ? "السعودية — لا ضريبة دخل على الرواتب"
-            : "مصر — قانون 7 لسنة 2024 (من دورات المرتبات المعتمدة فقط)"
+            : "مصر — قانون 7 لسنة 2024 (من كشوف المرتبات المعتمدة فقط)"
         }
       />
       <Card title="الفترة">
@@ -135,7 +135,7 @@ export function PayrollTaxPage() {
             </p>
           </>
         ) : report.rows.length === 0 ? (
-          <ReportEmpty from={applied.from} to={applied.to} hint="لا توجد دورات مرتبات معتمدة في هذه الفترة — اعتمد دورة مرتبات أولًا أو وسّع الفترة." />
+          <ReportEmpty from={applied.from} to={applied.to} hint="لا توجد كشوف مرتبات معتمدة في هذه الفترة — اعتمد كشف مرتبات أولًا أو وسّع الفترة." />
         ) : (
           <>
             {report.tax_table && (
@@ -156,7 +156,7 @@ export function PayrollTaxPage() {
                 },
                 {
                   key: "period",
-                  header: "الدورة",
+                  header: "الكشف",
                   className: "nowrap",
                   width: "9rem",
                   render: (r) => `${r.period_start} ← ${r.period_end}`,
@@ -181,7 +181,7 @@ export function PayrollTaxPage() {
               rowKey={(r) => `${r.cycle_id}-${r.employee_code}`}
               searchable={false}
               footer={[
-                `الإجمالي (${report.totals.employee_count} موظف — ${report.totals.cycle_count} دورة)`,
+                `الإجمالي (${report.totals.employee_count} موظف — ${report.totals.cycle_count} كشف)`,
                 null,
                 fmtMoney(report.totals.gross),
                 fmtMoney(report.totals.taxable_base),
@@ -201,7 +201,7 @@ export function PayrollTaxPage() {
           note={report.note_ar}
           sections={[
             {
-              columns: ["الموظف", "الدورة", "إجمالي الاستحقاقات", "الوعاء الضريبي", "الضريبة", "صافي المستحق"],
+              columns: ["الموظف", "الكشف", "إجمالي الاستحقاقات", "الوعاء الضريبي", "الضريبة", "صافي المستحق"],
               rows: report.rows.map((r) => [
                 `${r.employee_code} — ${r.employee_name}`,
                 `${r.period_start} ← ${r.period_end}`,

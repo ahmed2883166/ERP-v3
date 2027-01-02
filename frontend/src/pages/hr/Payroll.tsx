@@ -1,10 +1,10 @@
-// ══ تابات دورة المرتبات (٢٩/١٢/٢٠٢٦) — مبنية على main c6ab9684 ══
+// ══ تابات كشف المرتبات (٢٩/١٢/٢٠٢٦) — مبنية على main c6ab9684 ══
 // الاحتساب (احتساب · معاينة · إرسال للمراجعة · اعتماد · إرجاع لمسودة · النتائج)
 // البنود (إجمالي كل بند + بنود الموظفين + إلغاء خصم جزاء)
 // الصرف (ملخص المبالغ · ترحيل · عكس ترحيل · عكس صرف · عرض القيد هنا · الصرف
 // الجزئي بالمبلغ والتاريخ والمتبقي).
 // كل حاجة كانت في الشاشة قبل التابات موجودة زي ما هي — الترتيب بس اتقسّم.
-import { useState, type FormEvent } from "react";
+import { useMemo, useState, type FormEvent } from "react";
 import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
   apiGet,
@@ -14,6 +14,8 @@ import {
   hrApi,
   type PayrollCycle,
   type PayrollPreview,
+  type Employee,
+  type PayrollResult,
   type PayrollRuleSet,
   type TreasuryAccount,
 } from "../../api";
@@ -37,6 +39,13 @@ import { EmptyState } from "../../components/EmptyState";
 import { RowActions } from "../../components/RowActions";
 import { labelOfStatus } from "../../labels";
 import { JournalEntryCard } from "../../components/JournalEntryCard";
+import {
+  EMPLOYEE_NAME_WIDTH,
+  employeeMap,
+  hireDateOf,
+  serialMap,
+  sortByHireDate,
+} from "./employeeTable";
 
 /** الحالات اللي ينفع ترجع لمسودة: كل ما بعد الاحتساب وقبل الصرف. */
 const REVERTIBLE = new Set(["calculated", "review", "approved", "posted", "paid"]);
@@ -50,7 +59,7 @@ const STATUS_LABELS: Record<string, string> = {
   paid: "تم الصرف",
 };
 
-/** لون شارة حالة الدورة: مسودة رمادي، احتساب/مرحّلة أزرق، مراجعة كهرماني،
+/** لون شارة حالة الكشف: مسودة رمادي، احتساب/مرحّلة أزرق، مراجعة كهرماني،
  *  معتمدة/مصروفة أخضر — نفس دلالات شارات المستندات في البرنامج. */
 const STATUS_TONE: Record<string, BadgeTone> = {
   draft: "grey",
@@ -72,7 +81,7 @@ function today(): string {
 }
 
 export default function PayrollPage() {
-  // الدورة اللي قيدها مفتوح على الشاشة (قاعدة ٢٧ ديسمبر).
+  // الكشف اللي قيدها مفتوح على الشاشة (قاعدة ٢٧ ديسمبر).
   const [journalCycle, setJournalCycle] = useState<number | null>(null);
   const { user } = useAuth();
   const { hasPerm } = usePermissions();
@@ -81,15 +90,26 @@ export default function PayrollPage() {
   const canPost = hasPerm("hr:post") && companyWide;
   const canApprove = hasPerm("hr:approve") && companyWide;
   const canReverse = hasPerm("hr:reverse") && companyWide;
-  // قيود الدورة تُفتح في شاشة قيود اليومية، فتحتاج صلاحية عرض الحسابات.
+  // قيود الكشف تُفتح في شاشة قيود اليومية، فتحتاج صلاحية عرض الحسابات.
   const canViewJournals = hasPerm("accounting:view");
   const canDelete = hasPerm("hr:delete") && companyWide;
   const companyId = companyIdOf(user);
+  // تاريخ التعيين وعمود المسلسل (طلب أحمد ٧:٢٢ م): جداول المرتبات تعرض
+  // الموظف بالاسم وحده، بمسلسل، وتاريخ التعيين، ومرتّبة بالأقدم أولًا.
+  const employees = useLoad<Employee[]>(
+    () => apiGet(`/hr/employees/?company=${companyId}`),
+    [companyId],
+  );
+  const employeesById = useMemo(
+    () => employeeMap(employees.data ?? undefined),
+    [employees.data],
+  );
+  const hireDateFor = (employeeId?: number) => hireDateOf(employeesById.get(Number(employeeId)));
   // شاشتان: القائمة ومسار الإنشاء.
   const isNew = Boolean(useMatch("/hr/payroll/new"));
   const navigate = useNavigate();
 
-  // فلتر الحالة (طلب أحمد ٢٨/١٢): دورات المرتبات كانت بلا أي فلتر حالة.
+  // فلتر الحالة (طلب أحمد ٢٨/١٢): كشوف المرتبات كانت بلا أي فلتر حالة.
   const [statusFilter, setStatusFilter] = useState("");
   const [formError, setFormError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -100,9 +120,11 @@ export default function PayrollPage() {
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [expanded, setExpanded] = useState<Record<number, boolean>>({});
   const [payAccount, setPayAccount] = useState("");
-  // تابات دورة المرتبات (قرار أحمد ٢٩/١٢): الاحتساب · البنود · الصرف —
+  // تابات كشف المرتبات (قرار أحمد ٢٩/١٢): الاحتساب · البنود · الصرف —
   // كل تاب بشغله، بدل صفحة واحدة طويلة فيها كل حاجة مع بعض.
   const [cycleTab, setCycleTab] = useState<"calc" | "lines" | "pay">("calc");
+  // قايمة الفترات تحت الكشف (طلب أحمد ٧:٤٦ م): عنوان ظاهر وعدد، وتفتح وتتقفل.
+  const [periodsOpen, setPeriodsOpen] = useState(false);
   // صرف جزئي (قرار أحمد ٢٨/١٢): مبلغ وتاريخ لكل دفعة، والفاضي = المتبقي.
   const [payAmount, setPayAmount] = useState("");
   const [payDate, setPayDate] = useState(today());
@@ -144,7 +166,7 @@ export default function PayrollPage() {
     () => (selectedId ? hrApi.cycles.get(selectedId) : Promise.resolve(null)),
     [selectedId],
   );
-  // المتبقي على الدورة المفتوحة: زر الصرف يقول كام فاضل، والدفعات السابقة تبان.
+  // المتبقي على الكشف المفتوحة: زر الصرف يقول كام فاضل، والدفعات السابقة تبان.
   const payStatus = useLoad(
     () => (selectedId ? hrApi.cycles.paymentStatus(selectedId) : Promise.resolve(null)),
     [selectedId, cycles.data],
@@ -158,7 +180,7 @@ export default function PayrollPage() {
     if (selectedId) detail.setData(await hrApi.cycles.get(selectedId));
   };
 
-  /** إلغاء خصم جزاء من الدورة: يُشال من المرتب ويبقى في سجل الجزاء. */
+  /** إلغاء خصم جزاء من الكشف: يُشال من المرتب ويبقى في سجل الجزاء. */
   const dismissDisciplinaryLine = async (lineId: number) => {
     if (!selectedId) return;
     setActionError(null);
@@ -194,7 +216,7 @@ export default function PayrollPage() {
       navigate("/hr/payroll");
       setSelectedId(created.id);
     } catch (err) {
-      setFormError(err instanceof Error ? err.message : "تعذّر إنشاء الدورة");
+      setFormError(err instanceof Error ? err.message : "تعذّر إنشاء الكشف");
     } finally {
       setSaving(false);
     }
@@ -203,11 +225,11 @@ export default function PayrollPage() {
   // إجراءات المرتبات لا رجعة فيها: اعتماد/ترحيل/صرف/عكس — كلها كانت
   // بضغطة واحدة بلا تأكيد، وضغطة خاطئة تنشئ قيدًا أو تصرف خزينة.
   const ACTION_CONFIRM: Record<string, string> = {
-    approve: "اعتماد دورة المرتبات؟ بعد الاعتماد لا تعديل على القسائم.",
+    approve: "اعتماد كشف المرتبات؟ بعد الاعتماد لا تعديل على القسائم.",
     post: "ترحيل استحقاق المرتبات؟ سيُنشأ قيد محاسبي لكل فرع.",
     pay: "صرف المرتبات من الخزينة؟ سيُنشأ قيد صرف وحركة خزينة.",
     reverse_payment: "عكس صرف المرتبات؟ سيُردّ الصافي للخزينة بقيد عكسي.",
-    reverse_posting: "عكس ترحيل المرتبات؟ سيُعكس قيد الاستحقاق وتعود الدورة معتمدة.",
+    reverse_posting: "عكس ترحيل المرتبات؟ سيُعكس قيد الاستحقاق وتعود الكشف معتمدة.",
   };
 
   const runAction = async (id: number, key: string, fn: () => Promise<unknown>) => {
@@ -227,19 +249,18 @@ export default function PayrollPage() {
 
   const deleteCycle = async (cycle: PayrollCycle) => {
     if (!canDelete) return;
-    if (!window.confirm(`حذف دورة ${cycle.period_start} — ${cycle.period_end}؟`)) return;
+    if (!window.confirm(`حذف كشف ${cycle.period_start} — ${cycle.period_end}؟`)) return;
     try {
       await hrApi.cycles.remove(cycle.id);
       if (selectedId === cycle.id) setSelectedId(null);
       await refreshCycles();
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : "تعذّر حذف الدورة");
+      setActionError(err instanceof Error ? err.message : "تعذّر حذف الكشف");
     }
   };
 
   const cycle = detail.data ?? null;
-
-  // بنود الدورة مسطّحة: كل سطر بموظفه، وإجمالي لكل بند على حدة —
+  // بنود الكشف مسطّحة: كل سطر بموظفه، وإجمالي لكل بند على حدة —
   // تاب «البنود» بيقرأ من الاتنين دول، وتاب «الصرف» من إجماليات النتائج.
   type ResultLine = {
     id: number;
@@ -262,6 +283,27 @@ export default function PayrollPage() {
     lines?: ResultLine[];
   };
   const resultRows = ((cycle?.results ?? []) as unknown) as ResultRow[];
+  const sortedPreviewRows = useMemo(
+    () => sortByHireDate(preview?.employees ?? [], (row) => hireDateFor(row.employee)),
+    [preview, employeesById],
+  );
+  const sortedResultRows = useMemo(
+    () =>
+      sortByHireDate(
+        ((cycle?.results ?? []) as PayrollResult[]),
+        (row) => hireDateFor(row.employee),
+      ),
+    [cycle, employeesById],
+  );
+  const previewSerials = useMemo(
+    () => serialMap(sortedPreviewRows, (row) => row.employee),
+    [sortedPreviewRows],
+  );
+  const resultSerials = useMemo(
+    () => serialMap(sortedResultRows, (row) => row.id),
+    [sortedResultRows],
+  );
+
   const allLines = resultRows.flatMap((row) =>
     (row.lines ?? []).map((line) => ({
       ...line,
@@ -308,19 +350,23 @@ export default function PayrollPage() {
     value,
     label: STATUS_LABELS[value.toLowerCase()] ?? labelOfStatus(STATUS_LABELS, value.toLowerCase()),
   }));
+  const periodRows = (cycles.data ?? []).filter((row) =>
+    statusFilter ? String(row.status ?? "").toUpperCase() === statusFilter.toUpperCase() : true,
+  );
+
   return (
     <div>
       <PageHeader
-        title={isNew ? "دورة مرتبات جديدة" : "دورات المرتبات"}
-        subtitle={isNew ? "املأ البيانات واحفظ — ترجع للقائمة تلقائيًا" : "احتساب ومراجعة واعتماد وترحيل وصرف المرتبات الشهرية"}
+        title={isNew ? "كشف مرتب جديد" : "كشوف المرتبات"}
+        subtitle={isNew ? "املأ البيانات واحفظ، ترجع للقائمة تلقائيًا" : "احتساب ومراجعة واعتماد وترحيل وصرف المرتبات الشهرية"}
       />
       <p className="muted small">
-        مسار الدورة: احتساب ← إرسال للمراجعة ← اعتماد ← ترحيل ← صرف.
-        عكس الصرف يعيد الدورة لمرحّلة، وعكس الترحيل يعيدها لمعتمدة.
+        مسار الكشف: احتساب ← إرسال للمراجعة ← اعتماد ← ترحيل ← صرف.
+        عكس الصرف يعيد الكشف لمرحّلة، وعكس الترحيل يعيده لمعتمدة.
       </p>
 
       {isNew && canCreate && (
-        <Card title="بيانات الدورة">
+        <Card title="بيانات الكشف">
           <form className="form-grid" onSubmit={submit}>
             <label className="field">
               <span>بداية الفترة *</span>
@@ -350,7 +396,7 @@ export default function PayrollPage() {
             ) : null}
             <div className="form-actions">
               <Button variant="primary" type="submit" disabled={saving}>
-                {saving ? "جارٍ الإنشاء…" : "إنشاء الدورة"}
+                {saving ? "جارٍ الإنشاء…" : "إنشاء الكشف"}
               </Button>
               <Link className="btn btn-outline-secondary" to="/hr/payroll">رجوع للقائمة</Link>
             </div>
@@ -361,93 +407,15 @@ export default function PayrollPage() {
 
       {!isNew && (
         <>
-      <Card>
-        <div style={{ marginBottom: "0.75rem" }}>
-          <CreateLink className="btn btn-primary" to="/hr/payroll/new">+ جديد</CreateLink>
-        </div>
-        <ErrorBox message={actionError} />
-          <label className="field" style={{ maxWidth: "14rem", marginBottom: "0.6rem" }}>
-            <span>الحالة</span>
-            <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
-              <option value="">كل الحالات</option>
-              {statusOptions.map((option) => (
-                <option key={option.value} value={option.value}>
-                  {option.label}
-                </option>
-              ))}
-            </select>
-          </label>
-        {cycles.loading ? (
-          <Loading />
-        ) : cycles.error ? (
-          <ErrorBox message={cycles.error} />
-        ) : (cycles.data ?? []).length === 0 ? (
-          <EmptyState title="لا توجد دورات مرتبات بعد." />
-        ) : (
-          <DataTable
-            columns={[
-              {
-                key: "c1",
-                header: "الفترة",
-                render: (c) => (
-                  <>{/* كل تاريخ وحدة لا تتجزأ، والالتفاف عند الشرطة فقط:
-                      لا يُكسر «31/12/2026» في منتصفه على شاشة ٣٩٠. */}<span className="nowrap">{fmtDateDMY(c.period_start)}</span>{" — "}<span className="nowrap">{fmtDateDMY(c.period_end)}</span></>
-                ),
-              },
-              {
-                key: "c2",
-                header: "تاريخ الصرف",
-                className: "nowrap",
-                render: (c) => fmtDateDMY(c.payment_date),
-              },
-              {
-                key: "c3",
-                header: "الحالة",
-                render: (c) => (
-                  <StatusBadge tone={STATUS_TONE[c.status] ?? "grey"} dot>
-                    {c.status_display ?? labelOfStatus(STATUS_LABELS, String(c.status ?? "").toLowerCase())}
-                  </StatusBadge>
-                ),
-              },
-              {
-                key: "actions",
-                header: "إجراءات",
-                render: (c) => (
-                  <RowActions
-                    primary={
-                      <Button variant="outline-secondary" size="sm" type="button" onClick={() => setSelectedId(c.id)}>
-                        التفاصيل
-                      </Button>
-                    }
-                  >
-                    {canDelete && c.status === "draft" && (
-                      <Button variant="outline-danger" size="sm" type="button" onClick={() => void deleteCycle(c)}>
-                        حذف
-                      </Button>
-                    )}
-                  </RowActions>
-                ),
-              },
-            ]}
-            rows={(cycles.data ?? []).filter((row) =>
-              statusFilter ? String(row.status ?? "").toUpperCase() === statusFilter.toUpperCase() : true,
-            )}
-            rowKey={(c) => c.id}
-            rowClassName={(c) => selectedId === c.id ? "row-selected" : undefined}
-  tableClassName="table--mobile-cards"
-/>
-        )}
-      </Card>
-
       {selectedId && cycle && (
-        <Card title={`تفاصيل الدورة ${cycle.period_start} — ${cycle.period_end} (${cycle.status_display ?? labelOfStatus(STATUS_LABELS, cycle.status)})`}>
+        <Card title={`تفاصيل كشف المرتب ${cycle.period_start} — ${cycle.period_end} (${cycle.status_display ?? labelOfStatus(STATUS_LABELS, cycle.status)})`}>
           {detail.loading ? (
             <Loading />
           ) : detail.error ? (
             <ErrorBox message={detail.error} />
           ) : (
             <>
-              {/* تابات الدورة: الاحتساب (إجراءات الحساب والنتائج) · البنود
+              {/* تابات الكشف: الاحتساب (إجراءات الحساب والنتائج) · البنود
                   (إجمالي كل بند + بنود الموظفين) · الصرف (الترحيل والصرف
                   والقيود وملخص المبالغ). */}
               <div className="row-actions" style={{ marginBottom: "0.75rem" }}>
@@ -494,6 +462,122 @@ export default function PayrollPage() {
                     {acting === `${cycle.id}:calculate` ? "جارٍ الاحتساب…" : "احتساب"}
                   </Button>
                 )}
+                  </div>
+              <ErrorBox message={previewError} />
+              {preview && (
+                <>
+                  <h3 className="card-subtitle">معاينة بدون حفظ</h3>
+                  <div className="success-box" role="status">
+                    أرقام المعاينة من نفس محرك الاحتساب ولم تُحفظ: لا نتائج ولا اعتماد. اضغط «احتساب» لتثبيتها.
+                  </div>
+                  <DataTable
+                    columns={[
+                      { key: "c0", header: "#", width: "2.5rem", render: (row) => previewSerials.get(row.employee) ?? "" },
+                      { key: "c1", header: "الموظف", text: true, width: EMPLOYEE_NAME_WIDTH, render: (row) => row.name },
+                      { key: "c2", header: "الأساسي", numeric: true, render: (row) => fmtMoney(row.basic_salary) },
+                      { key: "c3", header: "الاستحقاقات", numeric: true, render: (row) => fmtMoney(row.earnings) },
+                      { key: "c4", header: "الاستقطاعات", numeric: true, render: (row) => fmtMoney(row.deductions) },
+                      { key: "c5", header: "الصافي", numeric: true, render: (row) => fmtMoney(row.net_pay) },
+                      { key: "c6", header: "تكلفة الشركة", numeric: true, render: (row) => fmtMoney(row.company_cost) },
+                    ]}
+                    rows={sortedPreviewRows}
+                    rowKey={(row) => row.employee}
+                    footer={[
+                      `الإجمالي (${sortedPreviewRows.length} موظف)`,
+                      "",
+                      fmtMoney(preview.totals.basic_salary),
+                      fmtMoney(preview.totals.earnings),
+                      fmtMoney(preview.totals.deductions),
+                      fmtMoney(preview.totals.net_pay),
+                      fmtMoney(preview.totals.company_cost),
+                    ]}
+                    tableClassName="table--mobile-cards"
+                  />
+                </>
+              )}
+
+              <h3 className="card-subtitle">نتائج الاحتساب</h3>
+              {(cycle.results ?? []).length === 0 ? (
+                <p className="muted">لم يُحتسب بعد — اضغط «احتساب» لعرض نتائج الموظفين.</p>
+              ) : (
+                <DataTable
+                  columns={[
+                    { key: "c0", header: "#", width: "2.5rem", render: (r) => resultSerials.get(r.id) ?? "" },
+                    {
+                      key: "c1",
+                      header: "الموظف",
+                      text: true,
+                      width: EMPLOYEE_NAME_WIDTH,
+                      render: (r) => r.employee_name,
+                    },
+                    { key: "c2", header: "الأساسي", numeric: true, render: (r) => fmtMoney(r.basic_salary_snapshot) },
+                    { key: "c3", header: "الاستحقاقات", numeric: true, render: (r) => fmtMoney(r.earnings_total) },
+                    { key: "c4", header: "الاستقطاعات", numeric: true, render: (r) => fmtMoney(r.employee_deductions_total) },
+                    { key: "c5", header: "صافي المستحق", numeric: true, render: (r) => fmtMoney(r.net_pay) },
+                    {
+                      key: "actions",
+                      header: "إجراءات",
+                      render: (r) => (
+                        <Button variant="outline-secondary" size="sm" type="button"
+                          aria-expanded={!!expanded[r.id]}
+                          aria-controls={`payroll-detail-${r.id}`}
+                          onClick={() => setExpanded((prev) => ({ ...prev, [r.id]: !prev[r.id] }))}
+                        >
+                          {expanded[r.id] ? "إخفاء التفاصيل" : "التفاصيل"}
+                        </Button>
+                      ),
+                    },
+                  ]}
+                  rows={sortedResultRows}
+                  rowKey={(r) => r.id}
+                  renderDetailRow={(r) =>
+                    expanded[r.id] ? (
+                    <div id={`payroll-detail-${r.id}`}>
+                      <div className="muted small" style={{ display: "flex", flexWrap: "wrap", gap: "1.25rem" }}>
+                        <span>حصة صاحب العمل: <strong>{fmtMoney(r.employer_share_total)}</strong></span>
+                        <span>تكلفة الشركة: <strong>{fmtMoney(r.company_cost)}</strong></span>
+                      </div>
+                      {expanded[r.id] && (
+                        <div style={{ marginTop: "0.5rem" }}>
+                          <DataTable
+                            columns={[
+                              { key: "c1", header: "العنصر", render: (line) => <>{line.code_snapshot} — {line.name_snapshot}</> },
+                              { key: "c2", header: "النوع", render: (line) => KIND_LABELS[line.kind_snapshot] ?? line.kind_snapshot },
+                              { key: "c3", header: "المبلغ", numeric: true, render: (line) => fmtMoney(line.amount) },
+                              {
+                                key: "c5",
+                                header: "إجراء",
+                                render: (line) =>
+                                  line.disciplinary &&
+                                  cycle &&
+                                  !["posted", "paid"].includes(cycle.status) ? (
+                                    <Button
+                                      variant="outline-secondary"
+                                      type="button"
+                                      disabled={acting === `line:${line.id}`}
+                                      onClick={() => void dismissDisciplinaryLine(line.id)}
+                                    >
+                                      إلغاء الخصم
+                                    </Button>
+                                  ) : null,
+                              },
+                            ]}
+                            rows={r.lines ?? []}
+                            rowKey={(line) => line.id}
+                            tableClassName="table--mobile-cards"
+                          />
+                          <p className="muted small" style={{ marginTop: "0.35rem" }}>
+                            «إلغاء الخصم» بيشيل الجزاء من مرتب الكشف دي بس، والجزاء نفسه بيفضل في سجله.
+                          </p>
+                        </div>
+                      )}
+                    </div>
+                    ) : null
+                  }
+                  tableClassName="table--mobile-cards"
+                />
+              )}
+                <div className="form-actions payroll-sticky-actions">
                 {(cycle.status === "draft" || cycle.status === "calculated" || cycle.status === "review") && (
                   <Button
                     variant="outline-secondary"
@@ -523,14 +607,14 @@ export default function PayrollPage() {
                     variant="outline-secondary"
                     type="button"
                     disabled={acting === `${cycle.id}:revert`}
-                    title="يرجع الدورة مسودة للتعديل — لو مرحّلة يُعكس قيدها. ممنوع بعد الصرف."
+                    title="يرجع الكشف مسودة للتعديل — لو مرحّلة يُعكس قيدها. ممنوع بعد الصرف."
                     onClick={() => {
                       const paid = cycle.status === "paid";
                       const warning = paid
-                        ? "الدورة مصروفة من الخزينة — اعكس الصرف الأول قبل الإرجاع لمسودة."
+                        ? "الكشف مصروفة من الخزينة — اعكس الصرف الأول قبل الإرجاع لمسودة."
                         : cycle.status === "posted"
-                          ? "الدورة مرحّلة: هيتعمل قيد عكسي للترحيل، وتُمسح نتائج الاحتساب، وترجع مسودة. تكمل؟"
-                          : "هتُمسح نتائج الاحتساب وترجع الدورة مسودة للتعديل. تكمل؟";
+                          ? "الكشف مرحّلة: هيتعمل قيد عكسي للترحيل، وتُمسح نتائج الاحتساب، وترجع مسودة. تكمل؟"
+                          : "هتُمسح نتائج الاحتساب وترجع الكشف مسودة للتعديل. تكمل؟";
                       if (!window.confirm(warning)) return;
                       void runAction(cycle.id, "revert", () => hrApi.cycles.revertToDraft(cycle.id));
                     }}
@@ -538,123 +622,7 @@ export default function PayrollPage() {
                     {acting === `${cycle.id}:revert` ? "جارٍ الإرجاع…" : "إرجاع لمسودة"}
                   </Button>
                 )}
-                  </div>
-              <ErrorBox message={previewError} />
-              {preview && (
-                <>
-                  <h3 className="card-subtitle">معاينة بدون حفظ</h3>
-                  <div className="success-box" role="status">
-                    أرقام المعاينة من نفس محرك الاحتساب ولم تُحفظ: لا نتائج ولا اعتماد. اضغط «احتساب» لتثبيتها.
-                  </div>
-                  <DataTable
-                    columns={[
-                      { key: "c1", header: "الموظف", text: true, width: "13rem", render: (row) => <>{row.code} — {row.name}</> },
-                      { key: "c2", header: "الأساسي", numeric: true, render: (row) => fmtMoney(row.basic_salary) },
-                      { key: "c3", header: "الاستحقاقات", numeric: true, render: (row) => fmtMoney(row.earnings) },
-                      { key: "c4", header: "الاستقطاعات", numeric: true, render: (row) => fmtMoney(row.deductions) },
-                      { key: "c5", header: "الصافي", numeric: true, render: (row) => fmtMoney(row.net_pay) },
-                      { key: "c6", header: "تكلفة الشركة", numeric: true, render: (row) => fmtMoney(row.company_cost) },
-                    ]}
-                    rows={preview.employees}
-                    rowKey={(row) => row.employee}
-                    footer={[
-                      `الإجمالي (${preview.employees.length} موظف)`,
-                      fmtMoney(preview.totals.basic_salary),
-                      fmtMoney(preview.totals.earnings),
-                      fmtMoney(preview.totals.deductions),
-                      fmtMoney(preview.totals.net_pay),
-                      fmtMoney(preview.totals.company_cost),
-                    ]}
-                    tableClassName="table--mobile-cards"
-                  />
-                </>
-              )}
-
-              <h3 className="card-subtitle">نتائج الاحتساب</h3>
-              {(cycle.results ?? []).length === 0 ? (
-                <p className="muted">لم يُحتسب بعد — اضغط «احتساب» لعرض نتائج الموظفين.</p>
-              ) : (
-                <DataTable
-                  columns={[
-                    {
-                      key: "c1",
-                      header: "الموظف",
-                      text: true,
-                      render: (r) => (
-                        <>
-                          {r.employee_code} — {r.employee_name}
-                          {r.pack_note ? <div className="muted small">{r.pack_note}</div> : null}
-                        </>
-                      ),
-                    },
-                    { key: "c2", header: "الأساسي", numeric: true, render: (r) => fmtMoney(r.basic_salary_snapshot) },
-                    { key: "c3", header: "الاستحقاقات", numeric: true, render: (r) => fmtMoney(r.earnings_total) },
-                    { key: "c4", header: "الاستقطاعات", numeric: true, render: (r) => fmtMoney(r.employee_deductions_total) },
-                    { key: "c5", header: "صافي المستحق", numeric: true, render: (r) => fmtMoney(r.net_pay) },
-                    {
-                      key: "actions",
-                      header: "إجراءات",
-                      render: (r) => (
-                        <Button variant="outline-secondary" size="sm" type="button"
-                          aria-expanded={!!expanded[r.id]}
-                          aria-controls={`payroll-detail-${r.id}`}
-                          onClick={() => setExpanded((prev) => ({ ...prev, [r.id]: !prev[r.id] }))}
-                        >
-                          {expanded[r.id] ? "إخفاء التفاصيل" : "التفاصيل"}
-                        </Button>
-                      ),
-                    },
-                  ]}
-                  rows={cycle.results ?? []}
-                  rowKey={(r) => r.id}
-                  renderDetailRow={(r) =>
-                    expanded[r.id] ? (
-                    <div id={`payroll-detail-${r.id}`}>
-                      <div className="muted small" style={{ display: "flex", flexWrap: "wrap", gap: "1.25rem" }}>
-                        <span>حصة صاحب العمل: <strong>{fmtMoney(r.employer_share_total)}</strong></span>
-                        <span>تكلفة الشركة: <strong>{fmtMoney(r.company_cost)}</strong></span>
-                      </div>
-                      {expanded[r.id] && (
-                        <div style={{ marginTop: "0.5rem" }}>
-                          <DataTable
-                            columns={[
-                              { key: "c1", header: "العنصر", render: (line) => <>{line.code_snapshot} — {line.name_snapshot}</> },
-                              { key: "c2", header: "النوع", render: (line) => KIND_LABELS[line.kind_snapshot] ?? line.kind_snapshot },
-                              { key: "c3", header: "المبلغ", numeric: true, render: (line) => fmtMoney(line.amount) },
-                              { key: "c4", header: "ملاحظة", render: (line) => (line.display_only ? "عرض فقط" : "—") },
-                              {
-                                key: "c5",
-                                header: "إجراء",
-                                render: (line) =>
-                                  line.disciplinary &&
-                                  cycle &&
-                                  !["posted", "paid"].includes(cycle.status) ? (
-                                    <Button
-                                      variant="outline-secondary"
-                                      type="button"
-                                      disabled={acting === `line:${line.id}`}
-                                      onClick={() => void dismissDisciplinaryLine(line.id)}
-                                    >
-                                      إلغاء الخصم
-                                    </Button>
-                                  ) : null,
-                              },
-                            ]}
-                            rows={r.lines ?? []}
-                            rowKey={(line) => line.id}
-                            tableClassName="table--mobile-cards"
-                          />
-                          <p className="muted small" style={{ marginTop: "0.35rem" }}>
-                            «إلغاء الخصم» بيشيل الجزاء من مرتب الدورة دي بس، والجزاء نفسه بيفضل في سجله.
-                          </p>
-                        </div>
-                      )}
-                    </div>
-                    ) : null
-                  }
-                  tableClassName="table--mobile-cards"
-                />
-              )}
+                </div>
                 </>
               )}
 
@@ -758,7 +726,7 @@ export default function PayrollPage() {
                 )}
                   </div>
 
-              {/* قيود الدورة: تظهر بعد الترحيل فقط — قبله مفيش قيود أصلًا
+              {/* قيود الكشف: تظهر بعد الترحيل فقط — قبله مفيش قيود أصلًا
                   (قرار أحمد ٢٧/١٢: اللينك بعد الحفظ/الترحيل، مش زرار دائم). */}
               {(cycle.status === "posted" || cycle.status === "paid") && canViewJournals && (
                 <div style={{ marginBottom: "0.6rem" }}>
@@ -775,7 +743,7 @@ export default function PayrollPage() {
                     className="btn btn-sm btn-outline-secondary"
                     to={`/accounting/journals?source_type=payroll&source_id=${cycle.id}`}
                   >
-                    قيود اليومية — قيود هذه الدورة
+                    قيود اليومية — قيود هذه الكشف
                   </Link>
                 </div>
               )}
@@ -784,7 +752,7 @@ export default function PayrollPage() {
                   <JournalEntryCard
                     sourceType="payroll"
                     sourceId={cycle.id}
-                    title={`قيود دورة ${fmtDateDMY(cycle.period_start)} — ${fmtDateDMY(cycle.period_end)}`}
+                    title={`قيود كشف ${fmtDateDMY(cycle.period_start)} — ${fmtDateDMY(cycle.period_end)}`}
                     onClose={() => setJournalCycle(null)}
                   />
                 </div>
@@ -840,7 +808,7 @@ export default function PayrollPage() {
                   </div>
                   {payStatus.data && (
                     <p className="small muted" style={{ gridColumn: "1 / -1", margin: 0 }}>
-                      صافي الدورة {fmtMoney(payStatus.data.due)} · اتصرف{" "}
+                      صافي الكشف {fmtMoney(payStatus.data.due)} · اتصرف{" "}
                       {fmtMoney(payStatus.data.paid)} · <strong>المتبقي {fmtMoney(payStatus.data.remaining)}</strong>
                       {payStatus.data.payments.length > 0 && (
                         <>
@@ -861,7 +829,111 @@ export default function PayrollPage() {
             </>
           )}
         </Card>
-      )}
+      )}      <Card>
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: "0.75rem",
+            flexWrap: "wrap",
+            marginBottom: periodsOpen ? "0.75rem" : 0,
+          }}
+        >
+          <strong>الفترات ({periodRows.length})</strong>
+          <Button
+            variant="outline-secondary"
+            size="sm"
+            type="button"
+            aria-expanded={periodsOpen}
+            aria-controls="payroll-periods"
+            onClick={() => setPeriodsOpen((open) => !open)}
+          >
+            {periodsOpen ? "قفل" : "فتح"}
+          </Button>
+        </div>
+        {/* رسالة الخطأ (زي 403 المشاهد) لازم تفضل ظاهرة حتى والقايمة مقفولة. */}
+        <ErrorBox message={actionError} />
+        {cycles.error ? <ErrorBox message={cycles.error} /> : null}
+        {periodsOpen && (
+          <div id="payroll-periods">
+        <div style={{ marginBottom: "0.75rem" }}>
+          <CreateLink className="btn btn-primary" to="/hr/payroll/new">+ جديد</CreateLink>
+        </div>
+          <label className="field" style={{ maxWidth: "14rem", marginBottom: "0.6rem" }}>
+            <span>الحالة</span>
+            <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
+              <option value="">كل الحالات</option>
+              {statusOptions.map((option) => (
+                <option key={option.value} value={option.value}>
+                  {option.label}
+                </option>
+              ))}
+            </select>
+          </label>
+        {cycles.loading ? (
+          <Loading />
+        ) : cycles.error ? (
+          <ErrorBox message={cycles.error} />
+        ) : (cycles.data ?? []).length === 0 ? (
+          <EmptyState title="لا توجد كشوف مرتبات بعد." />
+        ) : (
+          <DataTable
+            columns={[
+              {
+                key: "c1",
+                header: "الفترة",
+                render: (c) => (
+                  <>{/* كل تاريخ وحدة لا تتجزأ، والالتفاف عند الشرطة فقط:
+                      لا يُكسر «31/12/2026» في منتصفه على شاشة ٣٩٠. */}<span className="nowrap">{fmtDateDMY(c.period_start)}</span>{" — "}<span className="nowrap">{fmtDateDMY(c.period_end)}</span></>
+                ),
+              },
+              {
+                key: "c2",
+                header: "تاريخ الصرف",
+                className: "nowrap",
+                render: (c) => fmtDateDMY(c.payment_date),
+              },
+              {
+                key: "c3",
+                header: "الحالة",
+                render: (c) => (
+                  <StatusBadge tone={STATUS_TONE[c.status] ?? "grey"} dot>
+                    {c.status_display ?? labelOfStatus(STATUS_LABELS, String(c.status ?? "").toLowerCase())}
+                  </StatusBadge>
+                ),
+              },
+              {
+                key: "actions",
+                header: "إجراءات",
+                render: (c) => (
+                  <RowActions
+                    primary={
+                      <Button variant="outline-secondary" size="sm" type="button" onClick={() => setSelectedId(c.id)}>
+                        عرض
+                      </Button>
+                    }
+                  >
+                    {canDelete && c.status === "draft" && (
+                      <Button variant="outline-danger" size="sm" type="button" onClick={() => void deleteCycle(c)}>
+                        حذف
+                      </Button>
+                    )}
+                  </RowActions>
+                ),
+              },
+            ]}
+            rows={periodRows}
+            rowKey={(c) => c.id}
+            rowClassName={(c) => selectedId === c.id ? "row-selected" : undefined}
+  tableClassName="table--mobile-cards"
+/>
+        )}
+          </div>
+        )}
+      </Card>
+
+
         </>
       )}
     </div>

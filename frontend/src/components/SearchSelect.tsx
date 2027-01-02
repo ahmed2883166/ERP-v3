@@ -48,6 +48,7 @@ export function SearchSelect({
   id,
   dataTestId,
   overlay = "flow",
+  hideClear = false,
   dataLine,
   title,
 }: {
@@ -75,6 +76,8 @@ export function SearchSelect({
   dataTestId?: string;
   /** موضع القائمة: flow داخل التخطيط، أو fixed فوق الجدول (خلية ما تقصّهاش). */
   overlay?: "flow" | "fixed";
+  /** إخفاء زر تفريغ الخانة (✕) لما يكون جنبها زر حذف للسطر نفسه. */
+  hideClear?: boolean;
   /** رقم السطر لاختصارات الشاشة (data-line). */
   dataLine?: number;
   title?: string;
@@ -286,7 +289,7 @@ export function SearchSelect({
     />
   );
 
-  const clearNode = selected && (
+  const clearNode = selected && !hideClear && (
     <button
       type="button"
       aria-label={`مسح ${fieldLabel}`}

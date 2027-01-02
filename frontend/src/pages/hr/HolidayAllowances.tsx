@@ -1,11 +1,11 @@
 // ══ النسخة النهائية الكاملة (٢٨/١٢/٢٠٢٦) ══
-// جدول العطلات الرسمية (تاريخ · اسم · مدفوعة/لا) + دورات بدل العطلات:
-// إنشاء دورة (عنوان · بند · فترة) · اعتماد/فك قفل · سطور (أيام العطلات التي
+// جدول العطلات الرسمية (تاريخ · اسم · مدفوعة/لا) + كشوف بدل العطلات:
+// إنشاء كشف (عنوان · بند · فترة) · اعتماد/فك قفل · سطور (أيام العطلات التي
 // حضرها · أجر اليوم · المستحق). المستحق = أجر اليوم × ٢ × أيام العطلات
 // المدفوعة التي حضرها فعلًا.
 // العطلات الرسمية وبدل العطلات (قرار أحمد ٢٨/١٢/٢٠٢٦).
 // جدول العطلات: تاريخ · اسم · مدفوعة/لا — والمدفوعة فقط تدخل البدل.
-// دورة بدل العطلات: المستحق = أجر اليوم × ٢ × عدد أيام العطلات المدفوعة
+// كشف بدل العطلات: المستحق = أجر اليوم × ٢ × عدد أيام العطلات المدفوعة
 // التي حضرها الموظف فعلًا (سجل الحضور)، على الأساسي الساري في نهاية الفترة.
 import { useState, type FormEvent } from "react";
 import {
@@ -15,6 +15,7 @@ import {
   apiPostNoBody,
   companyIdOf,
   fmtMoney,
+  type Employee,
   type PayrollComponent,
 } from "../../api";
 import { useAuth } from "../../auth";
@@ -23,6 +24,7 @@ import { Card, DataTable, ErrorBox, Loading, PageHeader, useLoad } from "../../c
 import { Button } from "../../components/Button";
 import { fmtDateArLong } from "../../datesAr";
 import { DateInput } from "../../components/DateInput";
+import { hireDateOf, serialMap, sortByHireDate } from "./employeeTable";
 
 interface PublicHoliday {
   id: number;
@@ -57,7 +59,7 @@ interface HolidayRun {
 
 const RUN_STATUS: Record<string, string> = {
   draft: "مسودة",
-  approved: "معتمدة — بانتظار دورة مرتبات",
+  approved: "معتمدة — بانتظار كشف مرتبات",
   included: "أُدرجت في المرتبات",
   cancelled: "ملغاة",
 };
@@ -75,7 +77,7 @@ export default function HolidayAllowancesPage() {
   const [nameAr, setNameAr] = useState("");
   const [isPaid, setIsPaid] = useState(true);
 
-  // دورة بدل العطلات
+  // كشف بدل العطلات
   const [title, setTitle] = useState("");
   const [componentId, setComponentId] = useState("");
   const [periodStart, setPeriodStart] = useState("");
@@ -89,6 +91,17 @@ export default function HolidayAllowancesPage() {
     () => apiGet(`/hr/payroll-components/?company=${companyId}`),
     [companyId],
   );
+  // سطور بدل العطلات بترجع اسم الموظف وكوده بدون معرّفه، فنجيب تاريخ التعيين
+  // من قائمة الموظفين ونرتّب بيها (طلب أحمد ٧:٤٧ م).
+  const employees = useLoad<Employee[]>(
+    () => apiGet(`/hr/employees/?company=${companyId}`),
+    [companyId],
+  );
+  const hireByName = new Map<string, string>();
+  (employees.data ?? []).forEach((emp) => hireByName.set(emp.full_name_ar, hireDateOf(emp)));
+  const sortedLines = (lines: HolidayLine[]) =>
+    sortByHireDate(lines, (line) => hireByName.get(line.employee_name) ?? "");
+  const serialsOf = (lines: HolidayLine[]) => serialMap(lines, (line) => line.id);
   const runs = useLoad<HolidayRun[]>(
     () => apiGet(`/hr/holiday-allowance-runs/?company=${companyId}`),
     [companyId],
@@ -171,7 +184,7 @@ export default function HolidayAllowancesPage() {
     <div>
       <PageHeader
         title="العطلات الرسمية وبدل العطلات"
-        subtitle="جدول العطلات (تاريخ · اسم · مدفوعة/لا) ودورات البدل: أجر اليوم × ٢ × أيام العطلات التي حضرها الموظف فعلًا"
+        subtitle="جدول العطلات (تاريخ · اسم · مدفوعة/لا) وكشوف البدل: أجر اليوم × ٢ × أيام العطلات التي حضرها الموظف فعلًا"
       />
       {error && <ErrorBox message={error} />}
 
@@ -229,11 +242,11 @@ export default function HolidayAllowancesPage() {
         )}
       </Card>
 
-      <Card title="دورات بدل العطلات">
+      <Card title="كشوف بدل العطلات">
         {canEdit && (
           <form onSubmit={createRun} className="form-grid" style={{ marginBottom: "0.75rem" }}>
             <label className="field">
-              <span>عنوان الدورة *</span>
+              <span>عنوان الكشف *</span>
               <input value={title} onChange={(e) => setTitle(e.target.value)} required />
             </label>
             <label className="field">
@@ -257,7 +270,7 @@ export default function HolidayAllowancesPage() {
             </label>
             <div style={{ display: "flex", alignItems: "end" }}>
               <Button type="submit" disabled={busy}>
-                إنشاء دورة
+                إنشاء كشف
               </Button>
             </div>
           </form>
@@ -265,7 +278,7 @@ export default function HolidayAllowancesPage() {
         {runs.loading ? (
           <Loading />
         ) : (runs.data ?? []).length === 0 ? (
-          <p>لا دورات بعد.</p>
+          <p>لا كشوف بعد.</p>
         ) : (
           (runs.data ?? []).map((run) => (
             <div key={run.id} style={{ marginBottom: "1.25rem" }}>
@@ -276,7 +289,7 @@ export default function HolidayAllowancesPage() {
                 </span>
                 <span>{RUN_STATUS[run.status] ?? run.status}</span>
                 <span>الإجمالي: {fmtMoney(run.total_amount)}</span>
-                {run.payroll_cycle_label && <span>دورة المرتبات: {run.payroll_cycle_label}</span>}
+                {run.payroll_cycle_label && <span>كشف المرتبات: {run.payroll_cycle_label}</span>}
                 {canApprove && run.status === "draft" && (
                   <Button size="sm" type="button" disabled={busy} onClick={() => runAction(run.id, "approve")}>
                     اعتماد
@@ -296,7 +309,7 @@ export default function HolidayAllowancesPage() {
               </div>
               <DataTable
                 columns={[
-                  { key: "code", header: "الكود", render: (r: HolidayLine) => r.employee_code },
+                  { key: "serial", header: "#", className: "nowrap", render: (r: HolidayLine) => serialsOf(sortedLines(run.lines)).get(r.id) ?? "" },
                   { key: "name", header: "اسم الموظف", text: true, render: (r: HolidayLine) => r.employee_name },
                   { key: "days", header: "أيام العطلات التي حضرها", numeric: true, render: (r: HolidayLine) => r.holiday_days },
                   {
@@ -307,7 +320,7 @@ export default function HolidayAllowancesPage() {
                   },
                   { key: "amount", header: "المستحق", numeric: true, render: (r: HolidayLine) => fmtMoney(r.amount) },
                 ]}
-                rows={run.lines}
+                rows={sortedLines(run.lines)}
                 rowKey={(r) => r.id}
                 searchable={false}
               />

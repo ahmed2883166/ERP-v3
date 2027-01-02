@@ -203,6 +203,86 @@
    الاسم حتى يُقطع حرفًا حرفًا (كان ٨ أعمدة تتقاسم عرض البطاقة الضيّقة). */
 .invoice-lines-table col.erp-table-col--stock { width: 7.5rem; }
 .invoice-lines-table col.erp-table-col--unit { width: 6rem; }
+/* جدول الموظفين في المكافأة (طلب أحمد ٧:٢٠ م): خانة الموظف بعرض ثابت
+   معقول، وعمود المبلغ وعمود الحذف ياخدوا باقي العرض، والصف يبان مدمج. */
+/* شريط إجراءات كشف المرتب (طلب أحمد ٧:٤٣ م): أزرار الحفظ تحت جدول النتائج
+   في شريط ثابت تحت الشاشة، عشان تفضل ظاهرة لو الكشف طال. */
+.payroll-sticky-actions {
+  position: sticky;
+  bottom: 0;
+  z-index: 6;
+  background: var(--surface);
+  border-top: 1px solid var(--border);
+  padding: 0.5rem 0.25rem;
+  margin-top: 0.5rem;
+}
+/* عمود المسلسل في ورق الطباعة: عرض ثابت يكفي ٣ أرقام، وبلا لف سطرين
+   (طلب أحمد ٨:١٦ م). */
+/* اسم الموظف في الورق: أوسع عمود، سطر واحد، ويُقصّر بثلاث نقط لو طال.
+   وأعمدة المبالغ بعرض يكفي الآلاف وخانتين عشريتين بلا قص (طلب أحمد ٨:١٦ م). */
+.report-print-table .report-print-name {
+  width: auto;
+  max-width: none;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.report-print-table th.num,
+.report-print-table td.num {
+  min-width: 6.5rem;
+  white-space: nowrap;
+}
+/* خط الطباعة أكبر شوية عشان الورقة تبان مليانة (طلب أحمد ٨:٢٩ م). */
+.print-area {
+  font-size: 1.05rem;
+}
+.print-area table th,
+.print-area table td {
+  padding: 0.5rem 0.65rem;
+  font-size: 1rem;
+}
+.print-area .print-company-name {
+  font-size: 1.25rem;
+}
+.print-area .print-title {
+  font-size: 1.15rem;
+}
+.print-area .print-page-foot {
+  font-size: 0.95rem;
+}
+/* جدول الورقة ياخد عرض منطقة الطباعة كامل ويتوزّع على الأعمدة بنسب
+   (طلب أحمد ٨:٣٠ م) — مش عرض ثابت يسيب نص الورقة فاضي. */
+.report-print-table {
+  width: 100%;
+  table-layout: fixed;
+}
+/* اسم الموظف والمبالغ بخط أكبر من باقي الخلايا، وصفوف أعلى — الورقة تبان
+   مليانة (طلب أحمد ٨:٣١ م). */
+.report-print-table td.report-print-name {
+  font-size: 1.06rem;
+  font-weight: 600;
+}
+.report-print-table td.num,
+.report-print-table th.num {
+  font-size: 1.04rem;
+}
+.report-print-table tbody td {
+  padding-top: 0.62rem;
+  padding-bottom: 0.62rem;
+}
+.report-print-table .report-print-serial {
+  width: 2.2rem;
+  min-width: 2.2rem;
+  max-width: 2.2rem;
+  white-space: nowrap;
+  overflow-wrap: normal;
+  word-break: keep-all;
+}
+.bonus-employees-table { max-width: 44rem; }
+.bonus-employees-table col.erp-table-col--serial { width: 3rem; }
+.bonus-employees-table col.erp-table-col--employee { width: 300px; }
+.bonus-employees-table col.erp-table-col--amount { width: auto; }
+.bonus-employees-table col.erp-table-col--action { width: 4rem; }
 .invoice-lines-table .invoice-product-cell { white-space: normal; min-width: 0; }
 .invoice-lines-table .invoice-product-control select { text-overflow: ellipsis; }
 .invoice-lines-table .invoice-product-meta {

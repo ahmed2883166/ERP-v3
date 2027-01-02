@@ -4,7 +4,7 @@
 // قرارات الزيادة المطبَّقة (لقطة قبل/بعد)، فالسطر يبقى صحيحًا بعد أي زيادة
 // لاحقة على بطاقة الموظف.
 import { useMemo, useState } from "react";
-import { apiGet, companyIdOf, fmtMoney } from "../../api";
+import { apiGet, companyIdOf, fmtMoney, type Employee } from "../../api";
 import { useAuth } from "../../auth";
 import { useDefaultBranch } from "../../hooks/useDefaultBranch";
 import { Button } from "../../components/Button";
@@ -12,6 +12,7 @@ import { Card, DataTable, ErrorBox, Loading, PageHeader, useLoad } from "../../c
 import { EmptyState } from "../../components/EmptyState";
 import { ReportPrint } from "../../components/ReportPrint";
 import { ReportToolbar } from "../../components/ReportToolbar";
+import { hireDateOf, serialMap, sortByHireDate } from "../hr/employeeTable";
 
 interface ReportRow {
   employee: number;
@@ -53,6 +54,11 @@ const YEARS = Array.from({ length: 8 }, (_, index) => thisYear - index);
 export function SalaryIncreasesReportPage() {
   const { user } = useAuth();
   const companyId = companyIdOf(user);
+  // ترتيب كشف العلاوة بالأقدمية (طلب أحمد ٧:٥٦ م) — تاريخ التعيين من بطاقة الموظف.
+  const employees = useLoad<Employee[]>(
+    () => apiGet(`/hr/employees/?company=${companyId}`),
+    [companyId],
+  );
   const [year, setYear] = useState(String(thisYear));
   // الفرع يبدأ من الفرع النشط/فرع المستخدم — لا يبدأ فارغًا (حارس الفرع).
   const [branch, setBranch, defaultBranch] = useDefaultBranch();
@@ -82,6 +88,11 @@ export function SalaryIncreasesReportPage() {
     [query],
   );
   const data = report.data;
+  // الأقدم أولًا، والمسلسل على الترتيب الظاهر (طلب أحمد ٧:٥٦ م).
+  const hireById = new Map<number, string>();
+  (employees.data ?? []).forEach((emp) => hireById.set(emp.id, hireDateOf(emp)));
+  const sortedRows = sortByHireDate(data?.rows ?? [], (row) => hireById.get(row.employee) ?? "");
+  const serials = serialMap(sortedRows, (row) => row.employee);
   const options = contractTypes.data?.contract_types ?? [];
 
   return (
@@ -147,15 +158,15 @@ export function SalaryIncreasesReportPage() {
         ) : (
           <DataTable
             columns={[
+              { key: "serial", header: "#", className: "nowrap", render: (row) => serials.get(row.employee) ?? "" },
               {
                 key: "name",
                 header: "اسم الموظف",
                 emphasis: "name",
                 render: (row) => row.name,
-                secondary: (row) => row.code,
               },
               { key: "previous", header: "الأساسي", numeric: true, render: (row) => fmtMoney(row.previous_salary) },
-              { key: "increase", header: "العلاوة", numeric: true, render: (row) => fmtMoney(row.increase) },
+              { key: "increase", header: "مبلغ العلاوة", numeric: true, render: (row) => fmtMoney(row.increase) },
               {
                 key: "new",
                 header: "الأساسي الجديد",
@@ -164,10 +175,11 @@ export function SalaryIncreasesReportPage() {
                 render: (row) => fmtMoney(row.new_salary),
               },
             ]}
-            rows={data.rows}
+            rows={sortedRows}
             rowKey={(row) => `${row.decision}-${row.employee}`}
             searchable={false}
             footer={[
+              "",
               `الإجمالي — ${data.count} موظف`,
               fmtMoney(data.totals.previous),
               fmtMoney(data.totals.increase),
@@ -185,18 +197,22 @@ export function SalaryIncreasesReportPage() {
           note="الأرقام من سطور قرارات الزيادة وقت تطبيقها — لا تتغيّر بعد زيادات لاحقة على بطاقة الموظف."
           sections={[
             {
-              columns: ["اسم الموظف", "الأساسي", "العلاوة", "الأساسي الجديد"],
-              rows: data.rows.map((row) => [
-                `${row.name} (${row.code})`,
+              columns: ["م", "اسم الموظف", "الأساسي", "مبلغ العلاوة", "الأساسي الجديد", "التوقيع"],
+              rows: sortedRows.map((row, index) => [
+                String(index + 1),
+                row.name,
                 fmtMoney(row.previous_salary),
                 fmtMoney(row.increase),
                 fmtMoney(row.new_salary),
+                "",
               ]),
               totalRow: [
+                "",
                 `الإجمالي — ${data.count} موظف`,
                 fmtMoney(data.totals.previous),
                 fmtMoney(data.totals.increase),
                 fmtMoney(data.totals.new),
+                "",
               ],
             },
           ]}

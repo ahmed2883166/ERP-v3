@@ -1,6 +1,6 @@
-// تقرير دورة مرتبات مجمّع: رأس بالدورة (الفترة/الفرع/الحالة) وإجماليات
+// تقرير كشف مرتبات مجمّع: رأس بالكشف (الفترة/الفرع/الحالة) وإجماليات
 // (استحقاقات · استقطاعات · تأمينات · ضريبة · صافي · عدد الموظفين) وتفصيل بالبنود.
-// كل رقم من حقول نتيجة الدورة المخزّنة نفسها التي تُرحَّل بها — لا إعادة حساب.
+// كل رقم من حقول نتيجة الكشف المخزّنة نفسها التي تُرحَّل بها — لا إعادة حساب.
 import { useEffect, useState } from "react";
 import { apiGet, companyIdOf, fmtMoney } from "../../api";
 import { useAuth } from "../../auth";
@@ -111,15 +111,15 @@ export default function PayrollCycleReportPage() {
   return (
     <div>
       <PageHeader
-        title="تقرير دورة مرتبات مجمّع"
-        subtitle="إجماليات الدورة وتفصيل بنودها وموظفيها — من النتائج المخزّنة التي رُحّلت بها"
+        title="تقرير كشف مرتبات مجمّع"
+        subtitle="إجماليات الكشف وتفصيل بنودها وموظفيها — من النتائج المخزّنة التي رُحّلت بها"
       />
       <Card title="الفلاتر">
         <div className="form-grid">
           <label className="field">
-            <span>الدورة</span>
+            <span>الكشف</span>
             <select value={cycleId ?? ""} onChange={(e) => setCycleId(e.target.value ? Number(e.target.value) : null)}>
-              <option value="">أحدث دورة في الفترة</option>
+              <option value="">أحدث كشف في الفترة</option>
               {(cycles.data ?? []).map((row) => (
                 <option key={row.id} value={row.id}>
                   {fmtPeriodArLong(row.period_start, row.period_end)}
@@ -156,11 +156,11 @@ export default function PayrollCycleReportPage() {
         ) : !report ? (
           <EmptyState title="لا توجد بيانات." />
         ) : !cycle ? (
-          <EmptyState title="لا توجد دورة مرتبات مطابقة — اختر دورة أو وسّع الفترة." />
+          <EmptyState title="لا توجد كشف مرتبات مطابقة — اختر كشف أو وسّع الفترة." />
         ) : (
           <>
             <div className="muted small" style={{ marginBottom: "0.75rem" }}>
-              الدورة: {fmtPeriodArLong(cycle.period_start, cycle.period_end)} · الصرف:{" "}
+              الكشف: {fmtPeriodArLong(cycle.period_start, cycle.period_end)} · الصرف:{" "}
               {cycle.payment_date ? fmtPeriodArLong(cycle.payment_date, cycle.payment_date) : "—"} · الحالة:{" "}
               {cycle.status_label} · الفرع: {report.branch_name || "كل الفروع"}
             </div>
@@ -236,7 +236,7 @@ export default function PayrollCycleReportPage() {
       {showPrint && report && cycle && (
         <ReportPrint
           docType="payroll_cycle_report"
-          title="تقرير دورة مرتبات مجمّع"
+          title="تقرير كشف مرتبات مجمّع"
           period={fmtPeriodArLong(cycle.period_start, cycle.period_end)}
           note={report.notes.join(" ")}
           sections={[

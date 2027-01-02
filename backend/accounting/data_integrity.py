@@ -29,6 +29,8 @@ from django.apps import apps
 from django.db.models import Sum
 from django.utils import timezone
 
+from core.clock import today as clock_today
+
 from accounting.models import ChartOfAccount, JournalEntry
 from accounting.services import EFFECTIVE_STATUSES, branch_line_q, effective_journal_lines, linked_account_code
 from retail.accounts import account_tree_ids
@@ -276,7 +278,7 @@ def _partner_rows(company, partner_type: str, branch_id=None) -> dict:
 
     warnings = []
     branch = Branch.objects.filter(pk=branch_id).first() if branch_id else None
-    today = timezone.localdate()
+    today = clock_today()
 
     # ١) كشوف الأطراف أولًا: منها تُقرأ نسبة القيود بلا طرف.
     statements: dict[int, dict] = {}
@@ -511,7 +513,7 @@ def check_periods(company, branch_id=None) -> dict:
                     "needs_review": True,
                 }
             )
-    today = timezone.localdate()
+    today = clock_today()
     for entry in qs.filter(entry_date__gt=today).values("id", "number", "entry_date"):
         rows.append(
             {

@@ -20,6 +20,13 @@ import {
   type PayrollComponent,
 } from "../../api";
 import { useAuth } from "../../auth";
+import {
+  AddAllButton,
+  EligibilityMoveButton,
+  EligibilityMoveLog,
+  recordMove,
+  type EligibilityMove,
+} from "../../components/EligibilityMoves";
 import { usePermissions } from "../../permissions";
 import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink,
   DataTable,
@@ -96,6 +103,10 @@ export default function BonusRunsPage() {
   // للإضافة منهم. الافتراضي: المستحقين، وإن لم يُختر أحد فالباقي مباشرة.
   // تابا الموظفين: مستحقون (يقبلهم الخادم) وغير مستحقين (بسبب مكتوب).
   const [employeeTab, setEmployeeTab] = useState<"eligible" | "excluded" | null>(null);
+  // اسم المنفّذ في سجل الحركات: الاسم الأول ثم اسم المستخدم.
+  const userName = [user?.first_name, user?.username].filter(Boolean).join(" ") || "المستخدم";
+  // سجل حركات النقل في هذه الجلسة: «مين نقل ومتى» ظاهر تحت التابات.
+  const [moves, setMoves] = useState<EligibilityMove[]>([]);
   // نتيجة «إضافة الكل»: كم اتضاف وكم اتجاهل (غير النشط لا يقبله الخادم).
   const [calculation, setCalculation] = useState("fixed");
   // طريقة «عدد أيام»: الأيام على مستوى الدورة (قرار أحمد ٢٨/١٢).
@@ -345,6 +356,7 @@ export default function BonusRunsPage() {
                       غير مستحقون {excluded.length}
                     </button>
                   </div>
+                  <EligibilityMoveLog moves={moves} />
                   <div style={{ display: "flex", alignItems: "center", gap: "0.5rem", flexWrap: "wrap", marginBottom: "0.4rem" }}>
                     <Button
                       variant="outline-secondary"
@@ -358,22 +370,24 @@ export default function BonusRunsPage() {
                       إلغاء الكل
                     </Button>
                     {activeTab === "excluded" && (
-                      <Button
-                        variant="outline-secondary"
-                        size="sm"
-                        type="button"
-                        onClick={() =>
+                      <AddAllButton
+                        count={rows.length}
+                        onClick={() => {
                           setSelected((ids) => {
                             const next = [...ids];
                             rows.forEach((emp) => {
-                              if (!next.includes(emp.id)) next.push(emp.id);
+                              if (!next.includes(emp.id)) {
+                                next.push(emp.id);
+                                setMoves((log) => [
+                                  ...log,
+                                  recordMove(emp.id, emp.full_name_ar, "add", userName),
+                                ]);
+                              }
                             });
                             return next;
-                          })
-                        }
-                      >
-                        إضافة الكل
-                      </Button>
+                          });
+                        }}
+                      />
                     )}
                   </div>
                   <DataTable
@@ -397,26 +411,26 @@ export default function BonusRunsPage() {
                         key: "move",
                         header: "النقل",
                         className: "nowrap",
-                        render: (emp: Employee) =>
-                          activeTab === "eligible" ? (
-                            <Button
-                              variant="outline-secondary"
-                              size="sm"
-                              type="button"
-                              onClick={() => setSelected((ids) => ids.filter((x) => x !== emp.id))}
-                            >
-                              شيله من المستحقين
-                            </Button>
-                          ) : (
-                            <Button
-                              variant="outline-secondary"
-                              size="sm"
-                              type="button"
-                              onClick={() => setSelected((ids) => (ids.includes(emp.id) ? ids : [...ids, emp.id]))}
-                            >
-                              نقله للمستحقين
-                            </Button>
-                          ),
+                        render: (emp: Employee) => (
+                          <EligibilityMoveButton
+                            direction={activeTab === "eligible" ? "remove" : "add"}
+                            employeeName={emp.full_name_ar}
+                            onClick={() => {
+                              const adding = activeTab !== "eligible";
+                              setSelected((ids) =>
+                                adding
+                                  ? ids.includes(emp.id)
+                                    ? ids
+                                    : [...ids, emp.id]
+                                  : ids.filter((x) => x !== emp.id),
+                              );
+                              setMoves((log) => [
+                                ...log,
+                                recordMove(emp.id, emp.full_name_ar, adding ? "add" : "remove", userName),
+                              ]);
+                            }}
+                          />
+                        ),
                       },
                       {
                         key: "name",

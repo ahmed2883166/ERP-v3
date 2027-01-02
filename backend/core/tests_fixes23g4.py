@@ -20,6 +20,7 @@ from medical.models import Patient
 from medical.serializers import AppointmentSerializer
 from medical.services import create_visit
 from partners.services import create_customer_with_opening
+from permissions.models import Permission, Role, RolePermission
 from permissions.services import assign_role, seed_default_roles
 from retail.models import SalesInvoice
 from warehouses.models import Warehouse
@@ -167,6 +168,14 @@ class BranchIsolationFixes23g4Tests(TestCase):
             branch=cls.branch,
         )
         assign_role(cls.limited, roles["accountant"], cls.company, cls.branch)
+        # قائمة المستخدمين (قرار ٢/١) للمدير أو من يملك إدارة المستخدمين؛
+        # الإسناد هنا ليصل الاختبار إلى فلترة الفرع لا إلى رفض الصلاحية.
+        manage_role = Role.objects.create(company=cls.company, code="users_manager23", name_ar="إدارة المستخدمين")
+        for action in ("view", "manage"):
+            RolePermission.objects.create(
+                role=manage_role, permission=Permission.objects.get(module__code="core", action=action)
+            )
+        assign_role(cls.limited, manage_role, cls.company, cls.branch)
         cls.other_user = User.objects.create_user(
             username="branch2_user23",
             password="x",

@@ -469,8 +469,48 @@ def check_documents(company, branch_id=None) -> dict:
     return _result("documents", rows)
 
 
+def _close_moment_for_year(company, fiscal_year_pk):
+    """لحظة إقفال السنة: وقت قيد الإقفال، وإلا وقت حدث التدقيق، وإلا None."""
+    from core.models import FiscalYear
+
+    year = FiscalYear.objects.filter(company=company, pk=fiscal_year_pk).values("closing_entry__created_at").first()
+    if year and year["closing_entry__created_at"]:
+        return year["closing_entry__created_at"]
+    from audit.models import AuditLog
+
+    event = (
+        AuditLog.objects.filter(company=company, resource_type="fiscal_year", action="close", object_id=fiscal_year_pk)
+        .order_by("-created_at")
+        .values_list("created_at", flat=True)
+        .first()
+    )
+    return event
+
+
+def _close_moment_for_period(company, period_pk, fiscal_year_pk):
+    """لحظة إقفال فترة: حدث التدقيق، أو لحظة إقفال سنتها لو أُغلقت بإقفال السنة."""
+    from audit.models import AuditLog
+
+    event = (
+        AuditLog.objects.filter(company=company, resource_type="accounting_period", action="close", object_id=period_pk)
+        .order_by("-created_at")
+        .values_list("created_at", flat=True)
+        .first()
+    )
+    if event:
+        return event
+    return _close_moment_for_year(company, fiscal_year_pk)
+
+
 def check_periods(company, branch_id=None) -> dict:
-    """قيد فعّال بتاريخ يقع في فترة/سنة مقفلة، أو بتاريخ مستقبلي."""
+    """قيد فعّال بتاريخ يقع في فترة/سنة مقفلة، أو بتاريخ مستقبلي.
+
+    القيد العادي في سنة مقفلة **ليس عيبًا**: كل قيود السنة تكون داخل فترة
+    مقفلة بعد إقفالها. العيب الحقيقي هو قيد **أُنشئ بعد** لحظة الإقفال بتاريخ
+    يقع داخل الفترة المقفلة — ده اللي كان لازم يتوقف عند الترحيل. لذلك
+    المقارنة بلحظة الإقفال لا بالتاريخ وحده، والقيود الأقدم تُسجَّل ملاحظة
+    (`note`) لا فرقًا: لا ترفع عدّاد الفروق ولا تُسقط حكم الشركة.
+    """
     from core.models import FiscalYear, Period
 
     rows = []
@@ -480,39 +520,41 @@ def check_periods(company, branch_id=None) -> dict:
 
     closed_periods = list(
         Period.objects.filter(fiscal_year__company=company, is_closed=True).values(
-            "pk", "name", "start_date", "end_date", "fiscal_year__name"
+            "pk", "name", "start_date", "end_date", "fiscal_year__name", "fiscal_year_id"
         )
     )
     closed_years = list(
         FiscalYear.objects.filter(company=company, is_closed=True).values("pk", "name", "start_date", "end_date")
     )
+
+    def _add(issue, scope, entry, closed_at):
+        """قيد داخل نطاق مقفل: فرق لو أُنشئ بعد الإقفال، وإلا ملاحظة."""
+        after_close = closed_at is not None and entry["created_at"] is not None and entry["created_at"] > closed_at
+        rows.append(
+            {
+                "issue": issue,
+                "entry_id": entry["id"],
+                "number": entry["number"] or f"#{entry['id']}",
+                "entry_date": str(entry["entry_date"]),
+                "scope": scope,
+                "posted_at": str(entry["created_at"]) if entry["created_at"] else "",
+                "closed_at": str(closed_at) if closed_at else "",
+                "needs_review": after_close,
+                "note": "" if after_close else "قيد سابق للإقفال — طبيعي، ليس فرقًا",
+            }
+        )
+
     for period in closed_periods:
+        closed_at = _close_moment_for_period(company, period["pk"], period["fiscal_year_id"])
         hits = qs.filter(entry_date__gte=period["start_date"], entry_date__lte=period["end_date"])
-        for entry in hits.values("id", "number", "entry_date"):
-            rows.append(
-                {
-                    "issue": "قيد في فترة مقفلة",
-                    "entry_id": entry["id"],
-                    "number": entry["number"] or f"#{entry['id']}",
-                    "entry_date": str(entry["entry_date"]),
-                    "scope": f"{period['fiscal_year__name']} — {period['name']}",
-                    "needs_review": True,
-                }
-            )
+        for entry in hits.values("id", "number", "entry_date", "created_at"):
+            _add("قيد في فترة مقفلة", f"{period['fiscal_year__name']} — {period['name']}", entry, closed_at)
     for year in closed_years:
         # القيود التي تخص سنة مقفلة ولم تلتقطها الفترات (تاريخ خارج فتراتها).
+        closed_at = _close_moment_for_year(company, year["pk"])
         hits = qs.filter(entry_date__gte=year["start_date"], entry_date__lte=year["end_date"])
-        for entry in hits.values("id", "number", "entry_date"):
-            rows.append(
-                {
-                    "issue": "قيد في سنة مالية مقفلة",
-                    "entry_id": entry["id"],
-                    "number": entry["number"] or f"#{entry['id']}",
-                    "entry_date": str(entry["entry_date"]),
-                    "scope": year["name"],
-                    "needs_review": True,
-                }
-            )
+        for entry in hits.values("id", "number", "entry_date", "created_at"):
+            _add("قيد في سنة مالية مقفلة", year["name"], entry, closed_at)
     today = clock_today()
     for entry in qs.filter(entry_date__gt=today).values("id", "number", "entry_date"):
         rows.append(
@@ -526,13 +568,13 @@ def check_periods(company, branch_id=None) -> dict:
             }
         )
     # منع تكرار القيد نفسه: الفترة والسنة المقفلة قد تتشاركان التاريخ.
-    seen = set()
+    seen = {}
     unique_rows = []
     for row in rows:
         key = (row["entry_id"], row["issue"], row["scope"])
         if key in seen:
             continue
-        seen.add(key)
+        seen[key] = True
         unique_rows.append(row)
     return _result("periods", unique_rows)
 

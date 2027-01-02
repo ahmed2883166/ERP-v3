@@ -208,8 +208,14 @@ export default function UsersPage() {
         setNotice(`تم حفظ المستخدم ${username.trim()}.`);
       } else {
         body.password = password;
-        await apiPost(`/core/users/`, body);
-        setNotice(`تم إنشاء المستخدم ${username.trim()}.`);
+        // الخادم يغلق الاعتماد الذاتي تلقائيًا عند أول مستخدم ثانٍ، ويقول ذلك
+        // في الرد: التنبيه للمدير ضروري لأن سياسة الشركة تغيّرت بلا طلب منه.
+        const created = await apiPost<{ notice_ar?: string }>(`/core/users/`, body);
+        setNotice(
+          created?.notice_ar
+            ? `تم إنشاء المستخدم ${username.trim()}. ${created.notice_ar}`
+            : `تم إنشاء المستخدم ${username.trim()}.`,
+        );
       }
       await reload();
       startCreate();

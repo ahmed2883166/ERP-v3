@@ -102,3 +102,91 @@ class DataIntegrityWarningsTests(TestCase):
         self.assertEqual(row["difference"], "-700.00")
         self.assertTrue(row["needs_review"])
         self.assertFalse(result["ok"])
+
+
+class DataIntegrityClosedPeriodTests(TestCase):
+    """قيود سنة مقفلة ليست فروقًا — العيب كان يظهر على كل شركة تقفل سنتها.
+
+    الفحص كان يقارن تاريخ القيد بمدى الفترة المقفلة، فكل قيود السنة العادية
+    (المرحّلة قبل الإقفال بأشهر) تُعلَّم كفروق ويطلع حكم الشركة فاشلًا. القاعدة
+    الصحيحة: الفرق هو قيد **أُنشئ بعد** لحظة الإقفال بتاريخ داخل الفترة المقفلة.
+    """
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.company, cls.branch, cls.admin = make_company()
+        cls.cash = get_account(cls.company, "1000")
+        cls.capital = get_account(cls.company, "3000")
+
+    def _entry(self, number, entry_date, created_at):
+        entry = JournalEntry.objects.create(
+            company=self.company,
+            branch=self.branch,
+            number=number,
+            entry_date=entry_date,
+            description="قيد اختبار إقفال الفترة",
+            status=JournalEntry.Status.POSTED,
+        )
+        JournalLine.objects.create(entry=entry, account=self.cash, debit=100, credit=0)
+        JournalLine.objects.create(entry=entry, account=self.capital, debit=0, credit=100)
+        # created_at حقل auto_now_add: يُعاد ضبطه صراحةً لمحاكاة قيد قديم.
+        JournalEntry.objects.filter(pk=entry.pk).update(created_at=created_at)
+        entry.refresh_from_db()
+        return entry
+
+    def _close_year(self, closing_at):
+        from core.models import FiscalYear
+
+        # make_company تفتح سنوات مالية افتراضية؛ نستخدم سنة ٢٠٢٦ الموجودة إن وُجدت.
+        year = FiscalYear.objects.filter(company=self.company, name="2026").first()
+        if year is None:
+            year = FiscalYear.objects.create(
+                company=self.company,
+                name="2026",
+                start_date=datetime.date(2026, 1, 1),
+                end_date=datetime.date(2026, 12, 31),
+            )
+        year.is_closed = True
+        year.start_date = datetime.date(2026, 1, 1)
+        year.end_date = datetime.date(2026, 12, 31)
+        # لحظة الإقفال تُقرأ من قيد الإقفال (أو حدث التدقيق) — هنا قيد إقفال مُعلَّم.
+        closing = self._entry("JE-CLOSE", datetime.date(2026, 12, 31), closing_at)
+        year.closing_entry = closing
+        year.save(update_fields=["closing_entry", "is_closed", "start_date", "end_date"])
+        year.periods.update(is_closed=True, closed_by_year_close=True)
+        return year
+
+    def test_entries_posted_before_the_close_are_not_differences(self):
+        old_entry = self._entry("JE-00001", datetime.date(2026, 3, 15), datetime.datetime(2026, 3, 15, 9, 0))
+        self._close_year(datetime.datetime(2027, 1, 1, 10, 0))
+
+        result = data_integrity.check_periods(self.company)
+
+        self.assertEqual(result["rows_with_difference"], 0, result["rows"])
+        self.assertTrue(result["ok"])
+        notes = [row for row in result["rows"] if row["entry_id"] == old_entry.pk]
+        self.assertTrue(notes, "القيد القديم لازم يظهر كملاحظة، لا يختفي بصمت")
+        self.assertFalse(notes[0]["needs_review"])
+        self.assertIn("ليس فرقًا", notes[0]["note"])
+
+    def test_entry_posted_after_the_close_is_a_difference(self):
+        self._close_year(datetime.datetime(2027, 1, 1, 10, 0))
+        late = self._entry("JE-LATE", datetime.date(2026, 6, 1), datetime.datetime(2027, 2, 1, 10, 0))
+
+        result = data_integrity.check_periods(self.company)
+
+        flagged = [row for row in result["rows"] if row["needs_review"]]
+        self.assertTrue(any(row["entry_id"] == late.pk for row in flagged), result["rows"])
+        self.assertGreater(result["rows_with_difference"], 0)
+        self.assertFalse(result["ok"])
+
+    def test_whole_closed_year_reports_zero_differences(self):
+        """الشرط اللي طلبه أحمد: سنة كاملة مقفلة بقيودها القديمة = صفر فروق."""
+        for month in range(1, 13):
+            self._entry(f"JE-{month:05d}", datetime.date(2026, month, 15), datetime.datetime(2026, month, 15, 9, 0))
+        self._close_year(datetime.datetime(2027, 1, 1, 10, 0))
+
+        result = data_integrity.check_periods(self.company)
+
+        self.assertEqual(result["rows_with_difference"], 0, result["rows"])
+        self.assertTrue(result["ok"])

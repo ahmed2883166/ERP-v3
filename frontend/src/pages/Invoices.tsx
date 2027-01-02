@@ -162,6 +162,13 @@ export default function InvoicesPage() {
   // تظهر تحت الفاتورة مباشرة وتشتت عن بنود البيع.
   const [showAdjustments, setShowAdjustments] = useState(false);
   const [rowError, setRowError] = useState<string | null>(null);
+  const [selfApprovalBlocked, setSelfApprovalBlocked] = useState(false);
+  // أقدم تاريخ مسموح لفاتورة البيع: آخر فاتورة مُرقَّمة — تنبيه تحت خانة التاريخ قبل الحفظ.
+  const lastInvoice = useLoad<{ last_date: string | null }>(
+    () => apiGet<{ last_date: string | null }>("/core/last-numbered-date/?kind=sales_invoice"),
+    [companyId],
+  );
+  const minInvoiceDate = lastInvoice.data?.last_date ?? "";
   // تحذير من الخادم: تم الإجراء لكن حجز أمر البيع لم يُحرَّر (مصدر الكمية غير مثبت).
   const [reservationWarning, setReservationWarning] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -1080,12 +1087,18 @@ export default function InvoicesPage() {
   ) => {
     setBusyId(inv.id);
     setRowError(null);
+    setSelfApprovalBlocked(false);
     setOverLimitId(null);
     try {
       await apiPostNoBody(`/retail/invoices/${inv.id}/${action}/`);
       await refresh();
     } catch (err) {
-      const msg = err instanceof Error ? err.message : "تعذّر تنفيذ الإجراء";
+      let msg = err instanceof Error ? err.message : "تعذّر تنفيذ الإجراء";
+      // منع الاعتماد الذاتي: رسالة واضحة + رابط مباشر لإنشاء مستخدم ثانٍ يعتمد.
+      if (action === "approve" && msg.includes("يعتمد منشئ")) {
+        setSelfApprovalBlocked(true);
+        msg = "مينفعش تعتمد فاتورتك — لازم مستخدم تاني يعتمدها.";
+      }
       setRowError(msg);
       // الرفض بسبب حد الائتمان: أظهر زر التجاوز الصريح (للمعتمِد فقط).
       if (action === "post" && msg.includes("حد الائتمان")) {
@@ -1271,6 +1284,11 @@ export default function InvoicesPage() {
               <label className="field invoice-field-date">
                 <span>تاريخ الفاتورة</span>
                 <DateInput value={invoiceDate} onChange={(v) => setInvoiceDate(v)} required />
+                {minInvoiceDate && invoiceDate && invoiceDate < minInvoiceDate && (
+                  <p className="form-warning" style={{ color: "#b02a37", margin: "0.25rem 0 0" }}>
+                    التاريخ أقدم من آخر فاتورة بيع مُرقَّمة ({fmtDateDMY(minInvoiceDate)}) — أقدم تاريخ مسموح {fmtDateDMY(minInvoiceDate)}.
+                  </p>
+                )}
               </label>
               <label className="field invoice-field-due">
                 <span>تاريخ الاستحقاق</span>
@@ -1969,6 +1987,14 @@ export default function InvoicesPage() {
         <>
           <Card title="قائمة الفواتير">
             <ErrorBox message={rowError} />
+            {selfApprovalBlocked && (
+              <div className="erp-notice" style={{ marginBottom: "0.75rem", display: "flex", gap: "0.5rem", alignItems: "center" }}>
+                <Link className="btn btn-outline-primary" to="/users">
+                  إنشاء مستخدم للاعتماد
+                </Link>
+                <span>أنشئ مستخدمًا ثانيًا بصلاحية اعتماد الفواتير، ثم اعتمد الفاتورة منه.</span>
+              </div>
+            )}
             {canCreate && (
               <div style={{ marginBottom: "0.75rem", display: "flex", gap: "0.5rem" }}>
                 <CreateLink className="btn btn-primary" to="/retail/invoices/new">

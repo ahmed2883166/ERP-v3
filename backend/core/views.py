@@ -57,6 +57,8 @@ from audit.services import audit_changes, audit_snapshot, audit_values, log_acti
 
 
 from .services import (
+    SELF_APPROVAL_LOCKED_NOTICE,
+    enforce_self_approval_on_second_user,
     backdate_payroll_rulesets,
     build_periods,
     rebuild_periods,
@@ -1318,6 +1320,19 @@ class UserViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
                 return UserLookupSerializer
         return UserSerializer
 
+    def create(self, request, *args, **kwargs):
+        """إنشاء مستخدم + إعلان إغلاق الاعتماد الذاتي في نفس الرد.
+
+        الشاشة تحتاج أن تقول للمدير إن الحماية رجعت لوحدها؛ إعلان في الرد
+        أوضح من تنبيه لاحق لا يعرف سببه.
+        """
+        self._self_approval_locked = False
+        response = super().create(request, *args, **kwargs)
+        if getattr(self, "_self_approval_locked", False):
+            response.data["self_approval_locked"] = True
+            response.data["notice_ar"] = SELF_APPROVAL_LOCKED_NOTICE
+        return response
+
     def perform_create(self, serializer):
         # العدّ والإنشاء في قفل واحد: طلبان متوازيان كانا يتجاوزان حد الترخيص.
         with entitlements.limit_lock(self.get_company()):
@@ -1326,6 +1341,9 @@ class UserViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
             except entitlements.EntitlementError as exc:
                 raise PermissionDenied(str(exc))
             user = serializer.save(company=self.get_company())
+        # مستخدم ثانٍ نشط: منع الاعتماد الذاتي يرجع تلقائيًا (سياسة الشركة
+        # تغيّرت بالنيابة عن المالك، فتُسجَّل في التدقيق وتُعلَن له في الرد).
+        self._self_approval_locked = enforce_self_approval_on_second_user(self.get_company(), actor=self.request.user)
         _log_admin_change(
             self.request,
             action="create",
@@ -1398,6 +1416,10 @@ class UserViewSet(BranchScopedMixin, CompanyScopedMixin, viewsets.ModelViewSet):
                     "tokens_revoked": revoked,
                 }
             )
+        # إعادة تفعيل حساب ثانٍ = شركة صارت متعددة المستخدمين: نفس إغلاق
+        # الاعتماد الذاتي الذي يفعله الإنشاء، وإلا بقيت الشركة مفتوحة على
+        # الاعتماد الذاتي بفتح حساب قديم بدل إنشاء جديد.
+        self._self_approval_locked = enforce_self_approval_on_second_user(self.get_company(), actor=self.request.user)
         _log_admin_change(
             self.request,
             action="update",

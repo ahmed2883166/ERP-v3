@@ -132,6 +132,12 @@ export default function SupplierPaymentsPage() {
     () => apiGet<SupplierPayment[]>(listUrl()),
     [companyId, debouncedSearch, dateFrom, dateTo],
   );
+  // أقدم تاريخ مسموح لدفعة المورّد: آخر دفعة مُرقَّمة — تنبيه تحت خانة التاريخ قبل الحفظ.
+  const lastPayment = useLoad<{ last_date: string | null }>(
+    () => apiGet<{ last_date: string | null }>("/core/last-numbered-date/?kind=supplier_payment"),
+    [companyId],
+  );
+  const minPaymentDate = lastPayment.data?.last_date ?? "";
   const [reversingId, setReversingId] = useState<number | null>(null);
   const [deletingId, setDeletingId] = useState<number | null>(null);
   const [listError, setListError] = useState<string | null>(null);
@@ -349,6 +355,11 @@ export default function SupplierPaymentsPage() {
               <label className="field">
                 <span>التاريخ *</span>
                 <DateInput value={paymentDate} onChange={(v) => setPaymentDate(v)} required />
+                {minPaymentDate && paymentDate && paymentDate < minPaymentDate && (
+                  <p className="form-warning" style={{ color: "#b02a37", margin: "0.25rem 0 0" }}>
+                    التاريخ أقدم من آخر دفعة مورّد مُرقَّمة ({fmtDateDMY(minPaymentDate)}) — أقدم تاريخ مسموح {fmtDateDMY(minPaymentDate)}.
+                  </p>
+                )}
               </label>
               <label className="field">
                 <span>المبلغ *</span>

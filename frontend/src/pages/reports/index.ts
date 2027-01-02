@@ -48,6 +48,7 @@ export { SalesByInvoicePage } from "./SalesByInvoice";
 export { WorkingCapitalPage } from "./WorkingCapital";
 export { PeriodComparisonPage } from "./PeriodComparison";
 export { default as BonusReportPage } from "./BonusReport";
+export { OvertimeSheetPage, AllowanceSheetPage } from "./SeparateSheet";
 export { default as SalaryIncreaseReportPage } from "./SalaryIncreaseReport";
 export { default as PayrollCycleReportPage } from "./PayrollCycleReport";
 export { default as SignatureSheetsPage } from "./SignatureSheets";

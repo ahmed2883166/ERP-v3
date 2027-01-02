@@ -808,3 +808,24 @@ class ComponentApplyTests(TestCase):
         self.assertEqual(response.json()["totals"]["count"], 3)
         self.assertFalse(ComponentApplication.objects.exists())
         self.assertFalse(EmployeeComponent.objects.filter(component=self.component).exists())
+
+    # تكرار الموظف في القائمة: الشاشة قد ترسل نفس الموظف مرتين (اختيار
+    # مكرر أو لصق قائمة). التطبيق يُنشئ إسنادًا واحدًا فيُحتسب البند مرة.
+    def test_duplicate_employee_in_list_creates_one_assignment(self):
+        application = self._apply(
+            mode=ComponentApplication.Mode.ONCE,
+            scope=ComponentApplication.Scope.LIST,
+            listed=[self.first, self.first, self.first],
+        )
+        self.assertEqual(
+            EmployeeComponent.objects.filter(employee=self.first, component=self.component).count(),
+            1,
+        )
+        self.assertEqual(application.applied_count, 1)
+
+    def test_duplicate_employee_in_preview_is_counted_once(self):
+        preview = self._preview(
+            scope=ComponentApplication.Scope.LIST,
+            listed=[self.first, self.first],
+        )
+        self.assertEqual([row["employee"] for row in preview["rows"]], [self.first.pk])

@@ -1920,6 +1920,28 @@ def _bonus_report(payload):
     return document
 
 
+def _separate_sheet(payload):
+    """كشف الإضافي/الجمع — نفس أعمدة الشاشة والطباعة."""
+    totals = payload.get("totals") or {}
+    input_label = payload.get("input_label") or "المدخل"
+    section = Section(
+        title=payload.get("kind_label") or "كشف",
+        columns=[
+            _text("serial", "م"),
+            _text("employee_name", "اسم الموظف"),
+            _money("basic_salary", "الأساسي"),
+            _text("input_value", input_label),
+            _money("amount", "المستحق"),
+        ],
+        rows=list(payload.get("rows") or []),
+        totals={
+            "employee_name": f"الإجمالي ({totals.get('count', 0)} موظف)",
+            "amount": totals.get("amount"),
+        },
+    )
+    return Document(title=payload.get("kind_label") or "كشف", sections=[section])
+
+
 def _salary_increase_report(payload):
     totals = payload.get("totals") or {}
     section = Section(
@@ -2139,6 +2161,7 @@ REPORT_SPECS = {
     "period-comparison": ("مقارنة فترة بفترة", _period_comparison),
     "payroll-tax": ("تقرير ضريبة كسب العمل", _payroll_tax),
     "bonus-report": ("تقرير المكافآت", _bonus_report),
+    "separate-sheet": ("كشف الإضافي والجمع", _separate_sheet),
     "salary-increase-report": ("تقرير العلاوات", _salary_increase_report),
     "payroll-cycle-report": ("تقرير دورة مرتبات مجمّع", _payroll_cycle_report),
     "bonus-signature-sheet": ("كشف توقيعات المكافآت", _bonus_signature_sheet),

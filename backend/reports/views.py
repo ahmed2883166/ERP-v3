@@ -1423,6 +1423,45 @@ class BonusReportView(_ReportView):
         return self._respond(request, "bonus-report", payload)
 
 
+class SeparateSheetReportView(_ReportView):
+    """كشف الإضافي وكشف الجمع — صف لكل موظف في كشوف البند «كشف منفصل».
+
+    العمود المتغيّر بين الكشفين مدخل البند نفسه: نسبة الإضافة للإضافي،
+    وعدد الأيام للجمع. الصفوف من لقطة مستند التطبيق لا من إعادة حساب.
+    """
+
+    permission_map = {"get": ("reports", "view_payroll")}
+
+    def get(self, request):
+        from hr.models import PayrollComponent
+
+        company, err = _get_company(request)
+        if err:
+            return err
+        date_from, date_to, err = self._period(request)
+        if err:
+            return err
+        kind = (request.query_params.get("kind") or "overtime").lower()
+        if kind not in ("overtime", "allowance"):
+            return Response({"detail": "كشف غير معروف."}, status=400)
+        component = None
+        component_id = request.query_params.get("component")
+        if component_id:
+            component = PayrollComponent.objects.filter(company=company, pk=component_id).first()
+            if component is None:
+                return Response({"detail": "اختر بندًا من الشركة."}, status=400)
+        payload = services.separate_sheet_report(
+            company,
+            date_from,
+            date_to,
+            kind=kind,
+            component=component,
+            branch=self._branch(request),
+            employee=request.query_params.get("employee") or None,
+        )
+        return self._respond(request, "separate-sheet", payload)
+
+
 class SalaryIncreaseReportView(_ReportView):
     """تقرير العلاوات — سطر لكل موظف شمله قرار زيادة مُطبَّق.
 

@@ -14778,6 +14778,116 @@ def doctor_revenue(company, date_from, date_to, branch=None, doctor=None) -> dic
 # ---------------------------------------------------------------------------
 
 
+def separate_sheet_report(
+    company,
+    date_from,
+    date_to,
+    *,
+    kind,
+    component=None,
+    branch=None,
+    employee=None,
+) -> dict:
+    """كشف بند «كشف منفصل»: الإضافي (نسبة الإضافة) أو الجمع (عدد الأيام).
+
+    المصدر لقطة صفوف مستند التطبيق (`ComponentApplication.rows`) — ما طُبِّق
+    وقت التطبيق هو ما يُطبع، لا إعادة حساب بعد تغيّر الأساسي. العمود
+    المتغيّر بين الكشفين هو مدخل البند: نسبة الإضافة أو عدد الأيام.
+
+    لا يُحتسب الموظف مرتين: لو تكرر تطبيق لنفس البند في الشهر نفسه (أو
+    تطبيقان متتاليان)، يُقرأ الأحدث لكل (موظف، بند، شهر) — فالصف يظهر مرة
+    واحدة والإجمالي لا يتضاعف.
+    """
+    from hr.models import ComponentApplication, Employee
+
+    method_by_kind = {"overtime": "percent_basic", "allowance": "days"}
+    label_by_kind = {"overtime": "كشف الإضافي", "allowance": "كشف الجمع"}
+    input_label = {"overtime": "نسبة الإضافة", "allowance": "عدد الأيام"}
+    if kind not in method_by_kind:
+        raise ValueError(f"كشف غير معروف: {kind}")
+
+    applications = (
+        ComponentApplication.objects.filter(company=company, payout_mode="separate")
+        .select_related("component")
+        .order_by("year", "month", "pk")
+    )
+    if component is not None:
+        applications = applications.filter(component=component)
+    else:
+        applications = applications.filter(component__method=method_by_kind[kind])
+
+    # الأحدث يفوز لكل (موظف، بند، سنة، شهر) — لقطة واحدة لا لقطتان.
+    latest = {}
+    for application in applications:
+        period_start = datetime.date(application.year, application.month, 1)
+        period_end = datetime.date(
+            application.year,
+            application.month,
+            calendar.monthrange(application.year, application.month)[1],
+        )
+        if period_end < date_from or period_start > date_to:
+            continue
+        for row in application.rows or []:
+            key = (row.get("employee"), application.component_id, application.year, application.month)
+            latest[key] = {
+                "row": row,
+                "application": application,
+                "period_label": f"{application.month:02d}/{application.year}",
+            }
+
+    employees = {
+        item.pk: item
+        for item in Employee.objects.filter(
+            company=company, pk__in={key[0] for key in latest if key[0]}
+        ).select_related("branch", "department")
+    }
+    rows = []
+    total = Decimal("0")
+    for (employee_id, _component_id, _year, _month), item in latest.items():
+        employee_row = employees.get(employee_id)
+        if employee_row is None:
+            continue
+        if branch is not None and employee_row.branch_id != branch.pk:
+            continue
+        if employee is not None and employee_row.pk != employee.pk:
+            continue
+        row = item["row"]
+        amount = Decimal(str(row.get("amount") or "0"))
+        total += amount
+        rows.append(
+            {
+                "employee_id": employee_row.pk,
+                "employee_code": employee_row.code,
+                "employee_name": employee_row.full_name_ar,
+                "hire_date": employee_row.hire_date,
+                "department_name": employee_row.department.name if employee_row.department_id else "",
+                "branch_name": employee_row.branch.name if employee_row.branch_id else "",
+                "basic_salary": str(row.get("basic_salary") or employee_row.basic_salary),
+                "input_value": str(row.get("input_value") or ""),
+                "amount": str(amount),
+                "component_name": item["application"].component.name_ar,
+                "period_label": item["period_label"],
+                "application_id": item["application"].pk,
+            }
+        )
+    rows.sort(key=lambda row: (row["hire_date"] or datetime.date.max, row["employee_code"]))
+    for index, row in enumerate(rows, start=1):
+        row["serial"] = index
+        row["hire_date"] = str(row["hire_date"]) if row["hire_date"] else ""
+    return {
+        "company": company.pk,
+        "date_from": str(date_from),
+        "date_to": str(date_to),
+        "kind": kind,
+        "kind_label": label_by_kind[kind],
+        "input_label": input_label[kind],
+        "component": component.pk if component is not None else None,
+        "component_name": component.name_ar if component is not None else "",
+        "rows": rows,
+        "totals": {"count": len(rows), "amount": str(money(total))},
+    }
+
+
 def bonus_report(
     company,
     date_from,

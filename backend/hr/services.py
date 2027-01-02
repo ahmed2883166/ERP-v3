@@ -55,6 +55,7 @@ from treasury.models import TreasuryAccount, TreasuryTransaction
 from treasury.services import post_treasury_transaction
 
 from .models import (
+    EMPLOYEE_ORDER,
     AttendanceRecord,
     BonusLine,
     BonusRun,
@@ -739,7 +740,7 @@ def preview_payroll_cycle(cycle_id, actor=None):
                 PayrollResult.objects.filter(cycle=cycle)
                 .select_related("employee")
                 .prefetch_related("lines")
-                .order_by("employee__code")
+                .order_by(*EMPLOYEE_ORDER)
             ):
                 rows.append(
                     {

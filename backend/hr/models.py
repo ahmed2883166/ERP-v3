@@ -24,6 +24,13 @@ from core.fields import EncryptedCharField
 from countries.services import contract_type_entry, has_income_tax
 
 
+# ترتيب الموظفين في الكشوفات (طلب أحمد ٧:٢٣ م): تاريخ التعيين أولًا (الأقدم
+# الأول) ثم الكود كفاصل ثابت بين موظفين بنفس تاريخ التعيين. ثابت واحد يستخدمه
+# كل موديل وكويري بيطلّع صفوف موظفين، عشان الشاشة والكشف المطبوع وملف التحويل
+# البنكي يطلعوا بنفس الترتيب.
+EMPLOYEE_ORDER = ("employee__hire_date", "employee__code")
+
+
 class CompanyScopedModel(models.Model):
     """أساس مشترك للنماذج المرتبطة بالشركة."""
 
@@ -1866,7 +1873,7 @@ class PayrollResult(models.Model):
     calculation_snapshot = models.JSONField("لقطة الاحتساب", default=dict, blank=True)
 
     class Meta:
-        ordering = ("employee__code",)
+        ordering = EMPLOYEE_ORDER
         constraints = [
             models.UniqueConstraint(fields=("cycle", "employee"), name="uq_hr_result_cycle_employee"),
         ]
@@ -2914,7 +2921,7 @@ class SalaryIncreaseLine(models.Model):
     )
 
     class Meta:
-        ordering = ("employee__code",)
+        ordering = EMPLOYEE_ORDER
         constraints = [models.UniqueConstraint(fields=("decision", "employee"), name="uq_hr_increase_line")]
 
 
@@ -3170,7 +3177,7 @@ class HolidayAllowanceLine(models.Model):
     included_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:
-        ordering = ("employee__code",)
+        ordering = EMPLOYEE_ORDER
         constraints = [
             models.UniqueConstraint(fields=("run", "employee"), name="uq_hr_holiday_allowance_line"),
             models.CheckConstraint(condition=Q(amount__gt=0), name="ck_hr_holiday_allowance_line_amount"),
@@ -3317,7 +3324,7 @@ class BonusLine(models.Model):
     included_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:
-        ordering = ("employee__code",)
+        ordering = EMPLOYEE_ORDER
         constraints = [
             models.UniqueConstraint(fields=("run", "employee"), name="uq_hr_bonus_line"),
             models.CheckConstraint(condition=Q(amount__gt=0), name="ck_hr_bonus_line_amount"),

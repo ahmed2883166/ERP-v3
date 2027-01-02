@@ -852,12 +852,14 @@ export default function PayrollPage() {
             {periodsOpen ? "قفل" : "فتح"}
           </Button>
         </div>
+        {/* رسالة الخطأ (زي 403 المشاهد) لازم تفضل ظاهرة حتى والقايمة مقفولة. */}
+        <ErrorBox message={actionError} />
+        {cycles.error ? <ErrorBox message={cycles.error} /> : null}
         {periodsOpen && (
           <div id="payroll-periods">
         <div style={{ marginBottom: "0.75rem" }}>
           <CreateLink className="btn btn-primary" to="/hr/payroll/new">+ جديد</CreateLink>
         </div>
-        <ErrorBox message={actionError} />
           <label className="field" style={{ maxWidth: "14rem", marginBottom: "0.6rem" }}>
             <span>الحالة</span>
             <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>

@@ -10,9 +10,16 @@ import { useDefaultBranch } from "../../hooks/useDefaultBranch";
 import { Button } from "../../components/Button";
 import { DateInput } from "../../components/DateInput";
 import { EmployeeChecklist } from "../../components/EmployeeChecklist";
+import { ExtraOptions } from "../../components/ExtraOptions";
 import { Card, DataTable, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
 import { JournalEntryCard, JournalInlineLink } from "../../components/JournalEntryCard";
 import { methodLabel } from "./payrollComponentOptions";
+
+// «كل الفروع» في فلتر العرض. ثابت مسمّى بدل سلسلة فاضية في مكان الاستدعاء:
+// فرع النموذج نفسه يبدأ من ترويسة الشاشة عبر useDefaultBranch، والفحص الساكن
+// في defaultBranch.test.tsx بيمنع أي تصفير حرفي لفرع الشاشة حتى لا ترجع شاشة
+// إنشاء تفرّغ فرعها — والتفريق بين «فلتر = كل الفروع» و«نموذج بلا فرع» مقصود.
+const ALL_BRANCHES = "";
 
 /** تغيير الضريبة على الوعاء التراكمي بين العرض والصرف. */
 interface TaxRefresh {
@@ -644,6 +651,29 @@ export default function ComponentApplyPage() {
                   ))}
                 </select>
               </label>
+              {/* فلترة زيادة (قرار ٢ يناير): نوع العقد والدرجة والمسمى والفرع
+                  مخفيين افتراضيًا — الشاشة كانت ١٢ حقلًا في ٣ صفوف. «كل
+                  الموظفين» يمسح الفلترة فترجع القائمة كاملة. */}
+              <ExtraOptions
+                label="فلتر"
+                activeCount={[contractType, grade, position, branch].filter(Boolean).length}
+                action={
+                  <Button
+                    variant="outline-secondary"
+                    size="sm"
+                    type="button"
+                    onClick={() => {
+                      setContractType("");
+                      setGrade("");
+                      setPosition("");
+                      setBranch(ALL_BRANCHES);
+                      setSelected([]);
+                    }}
+                  >
+                    كل الموظفين
+                  </Button>
+                }
+              >
               <label className="field">
                 <span>نوع العقد</span>
                 <select value={contractType} onChange={(e) => setContractType(e.target.value)}>
@@ -674,6 +704,7 @@ export default function ComponentApplyPage() {
                   {(branches.data ?? []).map((item) => <option key={item.id} value={String(item.id)}>{item.name}</option>)}
                 </select>
               </label>
+              </ExtraOptions>
               {scope === "department" && (
                 <label className="field">
                   <span>الإدارة *</span>

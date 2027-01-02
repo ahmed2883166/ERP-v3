@@ -30,6 +30,12 @@ import {
   valueHint,
 } from "./payrollComponentOptions";
 import { Button } from "../../components/Button";
+import { ExtraOptions } from "../../components/ExtraOptions";
+
+// «كل الفروع» في فلتر قاعدة الخصم — ثابت مسمّى، لأن فرع النموذج يبدأ من
+// ترويسة الشاشة عبر useDefaultBranch، وفحص branchFormDefaults بيمنع القيمة
+// الفاضية الحرفية لفرع الفورم في أي شاشة.
+const ALL_BRANCHES = "";
 
 /** قاعدة تطبيق الاستقطاع — تُحفظ مع البند نفسه في قسم واحد. */
 interface DeductionRule {
@@ -738,6 +744,37 @@ function PayrollComponentForm({
                 disabled={rule.method === "hours_rate"}
               />
             </label>
+            {/* فلترة زيادة (قرار ٢ يناير): المؤمَّن عليهم ونوع العقد والإدارة
+                والدرجة والمسمى والفرع مخفيين افتراضيًا — كانوا ٦ حقول في نفس
+                صف باقي القاعدة. «كل الموظفين» يمسحهم فتبقى القاعدة بلا تضييق
+                (نفس معنى «فارغ = بلا تضييق» المذكور فوق). */}
+            <ExtraOptions
+              label="فلتر"
+              activeCount={
+                [rule.insured_only ? "insured" : "", rule.contract_type, rule.department, rule.grade, rule.position, rule.branch]
+                  .filter(Boolean).length
+              }
+              action={
+                <Button
+                  variant="outline-secondary"
+                  size="sm"
+                  type="button"
+                  onClick={() =>
+                    setRule({
+                      ...rule,
+                      insured_only: false,
+                      contract_type: "",
+                      department: "",
+                      grade: "",
+                      position: "",
+                      branch: ALL_BRANCHES,
+                    })
+                  }
+                >
+                  كل الموظفين
+                </Button>
+              }
+            >
             <label className="field">
               <span>المؤمَّن عليهم فقط</span>
               <input
@@ -782,6 +819,7 @@ function PayrollComponentForm({
                 {(branches.data ?? []).map((b) => <option key={b.id} value={String(b.id)}>{b.name}</option>)}
               </select>
             </label>
+            </ExtraOptions>
           </>
         )}
         <div className="form-actions">

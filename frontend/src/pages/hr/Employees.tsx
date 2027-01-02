@@ -37,6 +37,7 @@ import {
   DataTable,
 } from "../../components/ui";
 import { useDebouncedValue } from "../../components/ListFilters";
+import { ExtraOptions } from "../../components/ExtraOptions";
 import EmployeeFamilyBenefits from "./EmployeeFamilyBenefits";
 import { AttachmentsCard } from "../../components/Attachments";
 import { todayISO, fmtDateDMY } from "../../dates";
@@ -718,6 +719,10 @@ export default function EmployeesPage() {
                 ))}
               </select>
             </label>
+            {/* خيارات إضافية (قرار ٢ يناير): بيانات الاتصال والبصمة والتأمين
+                ثانوية في فورم الموظف — مخفية افتراضيًا والشاشة تفضل نضيفة.
+                القيم المخفية تفضل في حالة الفورم فالحفظ ما بيتأثرش. */}
+            <ExtraOptions label="خيارات إضافية (الاتصال · البصمة · التأمين)">
             <label className="field">
               <span>البريد الإلكتروني</span>
               <input
@@ -785,6 +790,7 @@ export default function EmployeesPage() {
                 />
               </label>
             )}
+            </ExtraOptions>
             <div className="form-actions">
               <Button variant="primary" type="submit" disabled={saving}>
                 {saving ? "جارٍ الحفظ…" : editing ? "حفظ التعديل" : "حفظ الموظف"}

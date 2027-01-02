@@ -111,3 +111,43 @@ describe("incomeStatementRows — المصروفات التشغيلية أربع
     expect(operating?.cells[1]).toContain("3,500");
   });
 });
+
+describe("قائمة الدخل — البنود الأساسية تظهر ولو صفر", () => {
+  // عيب ٢ يناير: شركة بلا حركة أو بتصنيف ناقص كانت تطبع «مجمل الربح» و«صافي
+  // الربح» فقط، بلا سطر إيراد ولا تكلفة بضاعة. الإيراد والتكلفة يظهران دائمًا.
+  it("شركة بلا أي حركة: الإيراد والتكلفة ومجمل الربح وصافي الربح كلهم ظاهرين", () => {
+    const empty = {
+      revenue: 0,
+      cogs: 0,
+      gross_profit: 0,
+      net_income: 0,
+      sections: [
+        { key: "activity_revenue", label: "إيراد النشاط", total: "0.00", lines: [] },
+        { key: "cogs", label: "تكلفة البضاعة المباعة", total: "0.00", lines: [] },
+      ],
+    } as never;
+    const rows = incomeStatementRows(empty, null);
+    const labels = rows.map((row) => String(row.cells[0]));
+    expect(labels).toContain("إيراد النشاط");
+    expect(labels).toContain("إجمالي إيراد النشاط");
+    expect(labels).toContain("تكلفة البضاعة المباعة");
+    expect(labels).toContain("إجمالي تكلفة البضاعة المباعة");
+    expect(labels).toContain("مجمل الربح");
+  });
+
+  it("بند مصروف صفر بلا سطور يظل مخفيًا (لا ضجيج)", () => {
+    const empty = {
+      revenue: 0,
+      cogs: 0,
+      gross_profit: 0,
+      net_income: 0,
+      sections: [
+        { key: "activity_revenue", label: "إيراد النشاط", total: "0.00", lines: [] },
+        { key: "cogs", label: "تكلفة البضاعة المباعة", total: "0.00", lines: [] },
+        { key: "selling_expenses", label: "مصروفات بيعية وتوزيعية", total: "0.00", lines: [] },
+      ],
+    } as never;
+    const labels = incomeStatementRows(empty, null).map((row) => String(row.cells[0]));
+    expect(labels).not.toContain("مصروفات بيعية وتوزيعية");
+  });
+});

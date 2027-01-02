@@ -155,3 +155,36 @@ class WaybillOwnerFromPlateTests(LogisticsBase):
         self.assertEqual(resp.status_code, 400, resp.content)
         self.assertIn("مش مربوطة بصاحب", str(resp.json()))
         self.assertFalse(Waybill.objects.filter(vehicle=orphan).exists())
+
+
+class CustodyNeedsDriverTests(LogisticsBase):
+    """قرار ٢ يناير (أ): البوليصة بلا سائق، والعهدة هي المكان الوحيد اللي
+    بيسأل عن السائق — فمفيش حقل سائق في البوليصة، ومفيش عهدة بلا سائق."""
+
+    def test_waybill_saves_without_a_driver(self):
+        payload = {
+            "branch": self.branch.pk,
+            "shipper": self.shipper.pk,
+            "vehicle": self.vehicle["id"],
+            "origin": "القاهرة",
+            "destination": "الإسكندرية",
+            "pickup_date": str(self.today),
+            "cargo_description": "بضاعة عامة",
+            "pieces": "10",
+            "weight": "5000",
+            "owner_price": "9000",
+            "pricing_mode": "SPREAD",
+        }
+        resp = self.client.post("/api/logistics/waybills/", payload, format="json")
+        self.assertEqual(resp.status_code, 201, resp.content)
+        self.assertIsNone(Waybill.objects.get(pk=resp.data["id"]).driver_id)
+
+    def test_custody_requires_a_driver(self):
+        wb = self.waybill()
+        resp = self.client.post(
+            "/api/logistics/driver-custodies/",
+            {"waybill": wb["id"], "amount": "500", "custody_date": str(self.today)},
+            format="json",
+        )
+        self.assertEqual(resp.status_code, 400, resp.content)
+        self.assertIn("السائق", str(resp.json()))

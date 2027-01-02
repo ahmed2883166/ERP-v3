@@ -988,6 +988,14 @@ function Invoke-StartErp {
         if (-not $status.EnvFile) { throw "لم يُنفّذ الإعداد الأول بعد — افتح تبويب «الإعداد الأول»." }
         if (-not $status.DatabaseOk) { throw ("قاعدة البيانات غير متصلة: " + $status.DatabaseError) }
         if (-not $status.FrontendBuilt) { throw "الواجهة غير مبنية — اضغط «بناء الواجهة» أولًا." }
+        # الترحيلات قبل التشغيل: تشغيل كود جديد على مخطط قديم كان بيرجع ٥٠٠ في
+        # أول تحميل («تعذّر تحميل بعض البيانات») والحل كان زرار migrate يدوي.
+        # المشغّل المترجم بيعمل migrate في كل تشغيل؛ الأداة تعمل نفس الحاجة.
+        Write-Ui "تحديث قاعدة البيانات قبل التشغيل ..."
+        $migrate = Invoke-ErpManage -Arguments @("migrate", "--noinput") -OnLine { param($line) Write-Ui $line } -TimeoutSec 3600
+        if ($migrate.ExitCode -ne 0) {
+            throw "فشل تحديث قاعدة البيانات (migrate) — البرنامج لن يشتغل على مخطط قديم. راجع السطور فوق، أو تاب «التشخيص» → «فحص شامل»."
+        }
         Start-ErpBackend -OnLine { param($line) Write-Ui $line }
         Start-ErpFrontend -OnLine { param($line) Write-Ui $line }
         $url = Open-ErpBrowser

@@ -205,6 +205,17 @@
 .invoice-lines-table col.erp-table-col--unit { width: 6rem; }
 /* جدول الموظفين في المكافأة (طلب أحمد ٧:٢٠ م): خانة الموظف بعرض ثابت
    معقول، وعمود المبلغ وعمود الحذف ياخدوا باقي العرض، والصف يبان مدمج. */
+/* شريط إجراءات كشف المرتب (طلب أحمد ٧:٤٣ م): أزرار الحفظ تحت جدول النتائج
+   في شريط ثابت تحت الشاشة، عشان تفضل ظاهرة لو الكشف طال. */
+.payroll-sticky-actions {
+  position: sticky;
+  bottom: 0;
+  z-index: 6;
+  background: var(--surface);
+  border-top: 1px solid var(--border);
+  padding: 0.5rem 0.25rem;
+  margin-top: 0.5rem;
+}
 .bonus-employees-table { max-width: 44rem; }
 .bonus-employees-table col.erp-table-col--serial { width: 3rem; }
 .bonus-employees-table col.erp-table-col--employee { width: 300px; }

@@ -123,6 +123,8 @@ export default function PayrollPage() {
   // تابات دورة المرتبات (قرار أحمد ٢٩/١٢): الاحتساب · البنود · الصرف —
   // كل تاب بشغله، بدل صفحة واحدة طويلة فيها كل حاجة مع بعض.
   const [cycleTab, setCycleTab] = useState<"calc" | "lines" | "pay">("calc");
+  // قايمة الفترات تحت الكشف (طلب أحمد ٧:٤٦ م): عنوان ظاهر وعدد، وتفتح وتتقفل.
+  const [periodsOpen, setPeriodsOpen] = useState(false);
   // صرف جزئي (قرار أحمد ٢٨/١٢): مبلغ وتاريخ لكل دفعة، والفاضي = المتبقي.
   const [payAmount, setPayAmount] = useState("");
   const [payDate, setPayDate] = useState(today());
@@ -348,19 +350,23 @@ export default function PayrollPage() {
     value,
     label: STATUS_LABELS[value.toLowerCase()] ?? labelOfStatus(STATUS_LABELS, value.toLowerCase()),
   }));
+  const periodRows = (cycles.data ?? []).filter((row) =>
+    statusFilter ? String(row.status ?? "").toUpperCase() === statusFilter.toUpperCase() : true,
+  );
+
   return (
     <div>
       <PageHeader
-        title={isNew ? "دورة مرتبات جديدة" : "دورات المرتبات"}
-        subtitle={isNew ? "املأ البيانات واحفظ — ترجع للقائمة تلقائيًا" : "احتساب ومراجعة واعتماد وترحيل وصرف المرتبات الشهرية"}
+        title={isNew ? "كشف مرتب جديد" : "كشوف المرتبات"}
+        subtitle={isNew ? "املأ البيانات واحفظ، ترجع للقائمة تلقائيًا" : "احتساب ومراجعة واعتماد وترحيل وصرف المرتبات الشهرية"}
       />
       <p className="muted small">
-        مسار الدورة: احتساب ← إرسال للمراجعة ← اعتماد ← ترحيل ← صرف.
-        عكس الصرف يعيد الدورة لمرحّلة، وعكس الترحيل يعيدها لمعتمدة.
+        مسار الكشف: احتساب ← إرسال للمراجعة ← اعتماد ← ترحيل ← صرف.
+        عكس الصرف يعيد الكشف لمرحّلة، وعكس الترحيل يعيده لمعتمدة.
       </p>
 
       {isNew && canCreate && (
-        <Card title="بيانات الدورة">
+        <Card title="بيانات الكشف">
           <form className="form-grid" onSubmit={submit}>
             <label className="field">
               <span>بداية الفترة *</span>
@@ -401,86 +407,8 @@ export default function PayrollPage() {
 
       {!isNew && (
         <>
-      <Card>
-        <div style={{ marginBottom: "0.75rem" }}>
-          <CreateLink className="btn btn-primary" to="/hr/payroll/new">+ جديد</CreateLink>
-        </div>
-        <ErrorBox message={actionError} />
-          <label className="field" style={{ maxWidth: "14rem", marginBottom: "0.6rem" }}>
-            <span>الحالة</span>
-            <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
-              <option value="">كل الحالات</option>
-              {statusOptions.map((option) => (
-                <option key={option.value} value={option.value}>
-                  {option.label}
-                </option>
-              ))}
-            </select>
-          </label>
-        {cycles.loading ? (
-          <Loading />
-        ) : cycles.error ? (
-          <ErrorBox message={cycles.error} />
-        ) : (cycles.data ?? []).length === 0 ? (
-          <EmptyState title="لا توجد دورات مرتبات بعد." />
-        ) : (
-          <DataTable
-            columns={[
-              {
-                key: "c1",
-                header: "الفترة",
-                render: (c) => (
-                  <>{/* كل تاريخ وحدة لا تتجزأ، والالتفاف عند الشرطة فقط:
-                      لا يُكسر «31/12/2026» في منتصفه على شاشة ٣٩٠. */}<span className="nowrap">{fmtDateDMY(c.period_start)}</span>{" — "}<span className="nowrap">{fmtDateDMY(c.period_end)}</span></>
-                ),
-              },
-              {
-                key: "c2",
-                header: "تاريخ الصرف",
-                className: "nowrap",
-                render: (c) => fmtDateDMY(c.payment_date),
-              },
-              {
-                key: "c3",
-                header: "الحالة",
-                render: (c) => (
-                  <StatusBadge tone={STATUS_TONE[c.status] ?? "grey"} dot>
-                    {c.status_display ?? labelOfStatus(STATUS_LABELS, String(c.status ?? "").toLowerCase())}
-                  </StatusBadge>
-                ),
-              },
-              {
-                key: "actions",
-                header: "إجراءات",
-                render: (c) => (
-                  <RowActions
-                    primary={
-                      <Button variant="outline-secondary" size="sm" type="button" onClick={() => setSelectedId(c.id)}>
-                        التفاصيل
-                      </Button>
-                    }
-                  >
-                    {canDelete && c.status === "draft" && (
-                      <Button variant="outline-danger" size="sm" type="button" onClick={() => void deleteCycle(c)}>
-                        حذف
-                      </Button>
-                    )}
-                  </RowActions>
-                ),
-              },
-            ]}
-            rows={(cycles.data ?? []).filter((row) =>
-              statusFilter ? String(row.status ?? "").toUpperCase() === statusFilter.toUpperCase() : true,
-            )}
-            rowKey={(c) => c.id}
-            rowClassName={(c) => selectedId === c.id ? "row-selected" : undefined}
-  tableClassName="table--mobile-cards"
-/>
-        )}
-      </Card>
-
       {selectedId && cycle && (
-        <Card title={`تفاصيل الدورة ${cycle.period_start} — ${cycle.period_end} (${cycle.status_display ?? labelOfStatus(STATUS_LABELS, cycle.status)})`}>
+        <Card title={`تفاصيل كشف المرتب ${cycle.period_start} — ${cycle.period_end} (${cycle.status_display ?? labelOfStatus(STATUS_LABELS, cycle.status)})`}>
           {detail.loading ? (
             <Loading />
           ) : detail.error ? (
@@ -532,50 +460,6 @@ export default function PayrollPage() {
                   }}
                   >
                     {acting === `${cycle.id}:calculate` ? "جارٍ الاحتساب…" : "احتساب"}
-                  </Button>
-                )}
-                {(cycle.status === "draft" || cycle.status === "calculated" || cycle.status === "review") && (
-                  <Button
-                    variant="outline-secondary"
-                    type="button"
-                    disabled={acting === `${cycle.id}:preview`}
-                    onClick={() => void runPreview(cycle.id)}
-                  >
-                    {acting === `${cycle.id}:preview` ? "جارٍ الحساب…" : "معاينة بدون حفظ"}
-                  </Button>
-                )}
-                {canPost && cycle.status === "calculated" && (
-                  <Button variant="primary" type="button" disabled={acting === `${cycle.id}:review`} onClick={() => void runAction(cycle.id, "review", () => hrApi.cycles.sendToReview(cycle.id))}
-                  >
-                    إرسال للمراجعة
-                  </Button>
-                )}
-                {canApprove && cycle.status === "review" && (
-                  <Button variant="primary" type="button" disabled={acting === `${cycle.id}:approve`} onClick={() => void runAction(cycle.id, "approve", () => hrApi.cycles.approve(cycle.id))}
-                  >
-                    اعتماد
-                  </Button>
-                )}
-                {/* إرجاع لمسودة (قرار ٢٨/١٢): الصرف هو الفيصل لا الترحيل —
-                    بلا صرف يرجع ولو القيد مرحّل (يُعكس القيد وتُمسح النتائج). */}
-                {canPost && REVERTIBLE.has(cycle.status) && (
-                  <Button
-                    variant="outline-secondary"
-                    type="button"
-                    disabled={acting === `${cycle.id}:revert`}
-                    title="يرجع الدورة مسودة للتعديل — لو مرحّلة يُعكس قيدها. ممنوع بعد الصرف."
-                    onClick={() => {
-                      const paid = cycle.status === "paid";
-                      const warning = paid
-                        ? "الدورة مصروفة من الخزينة — اعكس الصرف الأول قبل الإرجاع لمسودة."
-                        : cycle.status === "posted"
-                          ? "الدورة مرحّلة: هيتعمل قيد عكسي للترحيل، وتُمسح نتائج الاحتساب، وترجع مسودة. تكمل؟"
-                          : "هتُمسح نتائج الاحتساب وترجع الدورة مسودة للتعديل. تكمل؟";
-                      if (!window.confirm(warning)) return;
-                      void runAction(cycle.id, "revert", () => hrApi.cycles.revertToDraft(cycle.id));
-                    }}
-                  >
-                    {acting === `${cycle.id}:revert` ? "جارٍ الإرجاع…" : "إرجاع لمسودة"}
                   </Button>
                 )}
                   </div>
@@ -699,6 +583,52 @@ export default function PayrollPage() {
                   tableClassName="table--mobile-cards"
                 />
               )}
+                <div className="form-actions payroll-sticky-actions">
+                {(cycle.status === "draft" || cycle.status === "calculated" || cycle.status === "review") && (
+                  <Button
+                    variant="outline-secondary"
+                    type="button"
+                    disabled={acting === `${cycle.id}:preview`}
+                    onClick={() => void runPreview(cycle.id)}
+                  >
+                    {acting === `${cycle.id}:preview` ? "جارٍ الحساب…" : "معاينة بدون حفظ"}
+                  </Button>
+                )}
+                {canPost && cycle.status === "calculated" && (
+                  <Button variant="primary" type="button" disabled={acting === `${cycle.id}:review`} onClick={() => void runAction(cycle.id, "review", () => hrApi.cycles.sendToReview(cycle.id))}
+                  >
+                    إرسال للمراجعة
+                  </Button>
+                )}
+                {canApprove && cycle.status === "review" && (
+                  <Button variant="primary" type="button" disabled={acting === `${cycle.id}:approve`} onClick={() => void runAction(cycle.id, "approve", () => hrApi.cycles.approve(cycle.id))}
+                  >
+                    اعتماد
+                  </Button>
+                )}
+                {/* إرجاع لمسودة (قرار ٢٨/١٢): الصرف هو الفيصل لا الترحيل —
+                    بلا صرف يرجع ولو القيد مرحّل (يُعكس القيد وتُمسح النتائج). */}
+                {canPost && REVERTIBLE.has(cycle.status) && (
+                  <Button
+                    variant="outline-secondary"
+                    type="button"
+                    disabled={acting === `${cycle.id}:revert`}
+                    title="يرجع الدورة مسودة للتعديل — لو مرحّلة يُعكس قيدها. ممنوع بعد الصرف."
+                    onClick={() => {
+                      const paid = cycle.status === "paid";
+                      const warning = paid
+                        ? "الدورة مصروفة من الخزينة — اعكس الصرف الأول قبل الإرجاع لمسودة."
+                        : cycle.status === "posted"
+                          ? "الدورة مرحّلة: هيتعمل قيد عكسي للترحيل، وتُمسح نتائج الاحتساب، وترجع مسودة. تكمل؟"
+                          : "هتُمسح نتائج الاحتساب وترجع الدورة مسودة للتعديل. تكمل؟";
+                      if (!window.confirm(warning)) return;
+                      void runAction(cycle.id, "revert", () => hrApi.cycles.revertToDraft(cycle.id));
+                    }}
+                  >
+                    {acting === `${cycle.id}:revert` ? "جارٍ الإرجاع…" : "إرجاع لمسودة"}
+                  </Button>
+                )}
+                </div>
                 </>
               )}
 
@@ -905,7 +835,109 @@ export default function PayrollPage() {
             </>
           )}
         </Card>
-      )}
+      )}      <Card>
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: "0.75rem",
+            flexWrap: "wrap",
+            marginBottom: periodsOpen ? "0.75rem" : 0,
+          }}
+        >
+          <strong>الفترات ({periodRows.length})</strong>
+          <Button
+            variant="outline-secondary"
+            size="sm"
+            type="button"
+            aria-expanded={periodsOpen}
+            aria-controls="payroll-periods"
+            onClick={() => setPeriodsOpen((open) => !open)}
+          >
+            {periodsOpen ? "قفل" : "فتح"}
+          </Button>
+        </div>
+        {periodsOpen && (
+          <div id="payroll-periods">
+        <div style={{ marginBottom: "0.75rem" }}>
+          <CreateLink className="btn btn-primary" to="/hr/payroll/new">+ جديد</CreateLink>
+        </div>
+        <ErrorBox message={actionError} />
+          <label className="field" style={{ maxWidth: "14rem", marginBottom: "0.6rem" }}>
+            <span>الحالة</span>
+            <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
+              <option value="">كل الحالات</option>
+              {statusOptions.map((option) => (
+                <option key={option.value} value={option.value}>
+                  {option.label}
+                </option>
+              ))}
+            </select>
+          </label>
+        {cycles.loading ? (
+          <Loading />
+        ) : cycles.error ? (
+          <ErrorBox message={cycles.error} />
+        ) : (cycles.data ?? []).length === 0 ? (
+          <EmptyState title="لا توجد دورات مرتبات بعد." />
+        ) : (
+          <DataTable
+            columns={[
+              {
+                key: "c1",
+                header: "الفترة",
+                render: (c) => (
+                  <>{/* كل تاريخ وحدة لا تتجزأ، والالتفاف عند الشرطة فقط:
+                      لا يُكسر «31/12/2026» في منتصفه على شاشة ٣٩٠. */}<span className="nowrap">{fmtDateDMY(c.period_start)}</span>{" — "}<span className="nowrap">{fmtDateDMY(c.period_end)}</span></>
+                ),
+              },
+              {
+                key: "c2",
+                header: "تاريخ الصرف",
+                className: "nowrap",
+                render: (c) => fmtDateDMY(c.payment_date),
+              },
+              {
+                key: "c3",
+                header: "الحالة",
+                render: (c) => (
+                  <StatusBadge tone={STATUS_TONE[c.status] ?? "grey"} dot>
+                    {c.status_display ?? labelOfStatus(STATUS_LABELS, String(c.status ?? "").toLowerCase())}
+                  </StatusBadge>
+                ),
+              },
+              {
+                key: "actions",
+                header: "إجراءات",
+                render: (c) => (
+                  <RowActions
+                    primary={
+                      <Button variant="outline-secondary" size="sm" type="button" onClick={() => setSelectedId(c.id)}>
+                        عرض
+                      </Button>
+                    }
+                  >
+                    {canDelete && c.status === "draft" && (
+                      <Button variant="outline-danger" size="sm" type="button" onClick={() => void deleteCycle(c)}>
+                        حذف
+                      </Button>
+                    )}
+                  </RowActions>
+                ),
+              },
+            ]}
+            rows={periodRows}
+            rowKey={(c) => c.id}
+            rowClassName={(c) => selectedId === c.id ? "row-selected" : undefined}
+  tableClassName="table--mobile-cards"
+/>
+        )}
+          </div>
+        )}
+      </Card>
+
+
         </>
       )}
     </div>

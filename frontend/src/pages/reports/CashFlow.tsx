@@ -1,7 +1,7 @@
 // قائمة التدفقات النقدية بسنة المقارنة (المرحلة 7 — من النواة).
 // الطريقة المباشرة من القيود المرحّلة على حسابات النقدية (1000، 1010):
 // تشغيلية / استثمارية / تمويلية، مع تحقق رصيد أول + صافي = رصيد آخر.
-import { useState } from "react";
+import { Fragment, useState } from "react";
 import { apiGet, companyIdOf, fmtMoney } from "../../api";
 import { useAuth } from "../../auth";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
@@ -18,10 +18,20 @@ import { fmtDateDMY, todayISO } from "../../dates";
 import { Button } from "../../components/Button";
 import { EmptyState } from "../../components/EmptyState";
 
+interface CashFlowItem {
+  code: string;
+  name: string;
+  inflows: string;
+  outflows: string;
+  net: string;
+}
+
 interface CashFlowSection {
   inflows: string;
   outflows: string;
   net: string;
+  /** بنود القسم: التدفق مجمّعًا على حساب المقابل (٢ يناير). */
+  items?: CashFlowItem[];
 }
 
 interface CashFlowData {
@@ -158,12 +168,26 @@ export function CashFlowPage() {
                 </thead>
                 <tbody>
                   {SECTIONS.map((s) => (
-                    <tr key={s.key}>
-                      <td>{s.label}</td>
-                      <td className="num">{fmtMoney(cur[s.key].inflows)}</td>
-                      <td className="num">{fmtMoney(cur[s.key].outflows)}</td>
-                      <td className="num">{fmtMoney(cur[s.key].net)}</td>
-                    </tr>
+                    <Fragment key={s.key}>
+                      <tr>
+                        <td>
+                          <strong>{s.label}</strong>
+                        </td>
+                        <td className="num">{fmtMoney(cur[s.key].inflows)}</td>
+                        <td className="num">{fmtMoney(cur[s.key].outflows)}</td>
+                        <td className="num">{fmtMoney(cur[s.key].net)}</td>
+                      </tr>
+                      {/* بنود القسم: بند لكل حساب مقابل بمبلغه الصافي — بدل
+                          وارد/صادر مجمّعين بس (طلب ٢ يناير). */}
+                      {(cur[s.key].items ?? []).map((item) => (
+                        <tr key={`${s.key}-${item.code}`}>
+                          <td style={{ paddingInlineStart: "1.5rem" }}>{item.name}</td>
+                          <td className="num">{item.inflows === "0.00" ? "—" : fmtMoney(item.inflows)}</td>
+                          <td className="num">{item.outflows === "0.00" ? "—" : fmtMoney(item.outflows)}</td>
+                          <td className="num">{fmtMoney(item.net)}</td>
+                        </tr>
+                      ))}
+                    </Fragment>
                   ))}
                   <tr>
                     <td>

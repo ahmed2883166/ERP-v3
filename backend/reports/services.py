@@ -8332,6 +8332,14 @@ def cash_flow(company, date_from, date_to, branch=None):
         cp_by_entry[cp["entry_id"]].append(cp)
 
     sections = {key: {"inflows": ZERO, "outflows": ZERO} for key in ("operating", "investing", "financing")}
+    # بنود كل قسم (طلب أحمد ٢ يناير): تجميع التدفق على حساب المقابل نفسه —
+    # «تحصيل عملاء» و«سداد موردين» و«شراء أصل» — بدل وارد/صادر مجمّعين بس.
+    # المجاميع لا تتغيّر: كل بند يُجمع من نفس استدعاء `_add_flow` الذي يبني
+    # مجاميع القسم، فالاختبار يثبت أن مجموع البنود = مجموع القسم.
+    from accounting.models import ChartOfAccount
+
+    item_totals = defaultdict(lambda: {"inflows": ZERO, "outflows": ZERO})
+    account_names = dict(ChartOfAccount.objects.filter(company=company).values_list("code", "name_ar"))
     # تحويل نقدية ↔ نقدية: لا تدفق خارجي على مستوى الشركة، لكن على
     # مستوى الفرع حركة نقد حقيقية (خروج من خزينة الفرع المُرسِل ودخول
     # إلى خزينة المستقبِل). استبعادها كان يجعل افتتاحي + صافي ≠ ختامي
@@ -8358,11 +8366,13 @@ def cash_flow(company, date_from, date_to, branch=None):
         entry_net = sum((Decimal(line.debit) - Decimal(line.credit) for line in lines), ZERO)
         flows = {key: {"inflows": ZERO, "outflows": ZERO} for key in sections}
 
-        def _add_flow(section, amount):
+        def _add_flow(section, amount, code=""):
             if amount > 0:
                 flows[section]["inflows"] += amount
+                item_totals[(section, code)]["inflows"] += amount
             elif amount < 0:
                 flows[section]["outflows"] += -amount
+                item_totals[(section, code)]["outflows"] += -amount
 
         if lines[0].entry.source_type == "asset_disposal" or any(
             cp["account__code"] in DISPOSAL_GAIN_LOSS_CODES for cp in cps
@@ -8370,7 +8380,7 @@ def cash_flow(company, date_from, date_to, branch=None):
             # متحصلات بيع أصل: النقدية الفعلية كلها استثمارية، لا
             # تُوزَّع بنسبة تكلفة الأصل ومجمع إهلاكه وربح/خسارة
             # الاستبعاد (حسابات مخصصة قد لا تكون 4210/6401).
-            _add_flow("investing", entry_net)
+            _add_flow("investing", entry_net, "asset_disposal")
             cps = []
         # التصنيف من سطر المقابل نفسه: مبلغه واتجاهه هما التدفق (بعد
         # عكس أثره على النقدية). الوزن الإجمالي لكل قسم ثم توزيعه على
@@ -8392,18 +8402,52 @@ def cash_flow(company, date_from, date_to, branch=None):
                         if idx < len(origin_sections) - 1
                         else remaining
                     )
-                    _add_flow(section, share)
+                    # البند باسم حساب المقابل طول ما القسم هو قسمه الطبيعي؛
+                    # ولو التصنيف غيّره أصلُ الرصيد (سداد مورد مقابل أصل ثابت
+                    # → استثماري) يتحسب «مرتبط بأصل/تمويل» بدل ما يظهر باسم
+                    # الموردين تحت الاستثمار فيتوهّم القارئ أنه تدفق موردين عادي.
+                    default_section = section_of.get(cp["account__code"], "operating")
+                    _add_flow(section, share, cp["account__code"] if section == default_section else "origin")
                     remaining -= share
             else:
-                _add_flow(section_of.get(cp["account__code"], "operating"), amount)
+                _add_flow(section_of.get(cp["account__code"], "operating"), amount, cp["account__code"])
         # مقابل خارج نطاق الفرع أو بلا مبلغ: الباقي تشغيلي حتى يبقى
         # «افتتاحي + صافي = ختامي» صحيحًا في تقرير الفرع.
         residual = entry_net - sum((vals["inflows"] - vals["outflows"] for vals in flows.values()), ZERO)
         if residual != 0:
-            _add_flow("operating", residual)
+            _add_flow("operating", residual, "")
         for key, vals in flows.items():
             sections[key]["inflows"] += vals["inflows"]
             sections[key]["outflows"] += vals["outflows"]
+
+    def _item_name(code):
+        if not code:
+            return "بنود أخرى (بلا مقابل مصنّف)"
+        if code == "asset_disposal":
+            return "متحصلات بيع أصول ثابتة"
+        if code == "origin":
+            return "سداد/تحصيل التزامات مرتبطة بأصل أو تمويل (بحسب الأصل)"
+        return account_names.get(code, code)
+
+    def _section_items(section):
+        rows = []
+        for (sec, code), vals in item_totals.items():
+            if sec != section:
+                continue
+            net_item = vals["inflows"] - vals["outflows"]
+            if net_item == 0 and vals["inflows"] == 0 and vals["outflows"] == 0:
+                continue
+            rows.append(
+                {
+                    "code": code,
+                    "name": _item_name(code),
+                    "inflows": _money(vals["inflows"]),
+                    "outflows": _money(vals["outflows"]),
+                    "net": _money(net_item),
+                }
+            )
+        rows.sort(key=lambda row: abs(Decimal(row["net"])), reverse=True)
+        return rows
 
     transfers_net = (transfers["inflows"] - transfers["outflows"]).quantize(CENT, rounding=ROUND_HALF_UP)
     out = {}
@@ -8415,6 +8459,7 @@ def cash_flow(company, date_from, date_to, branch=None):
             "inflows": _money(vals["inflows"]),
             "outflows": _money(vals["outflows"]),
             "net": _money(net),
+            "items": _section_items(key),
         }
     opening = _cash_balance(company, date_from - datetime.timedelta(days=1), branch=branch)
     # نقد القيود الافتتاحية المرحّلة في أول يوم من الفترة يخصّ رصيد

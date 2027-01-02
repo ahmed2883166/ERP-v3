@@ -376,10 +376,26 @@ export function incomeStatementRows(
   return rows;
 }
 
+/** بند داخل قسم تدفقات: التدفق مجمّعًا على حساب المقابل (٢ يناير). */
+export interface StmtCashFlowItem {
+  code: string;
+  name: string;
+  inflows: string;
+  outflows: string;
+  net: string;
+}
+
+export interface StmtCashFlowSection {
+  inflows: string;
+  outflows: string;
+  net: string;
+  items?: StmtCashFlowItem[];
+}
+
 export interface StmtCashFlow {
-  operating: { inflows: string; outflows: string; net: string };
-  investing: { inflows: string; outflows: string; net: string };
-  financing: { inflows: string; outflows: string; net: string };
+  operating: StmtCashFlowSection;
+  investing: StmtCashFlowSection;
+  financing: StmtCashFlowSection;
   net_cash_flow: string;
   opening_cash: string;
   closing_cash: string;
@@ -399,6 +415,18 @@ export function cashFlowRows(current: StmtCashFlow, prior: StmtCashFlow | null):
     rows.push(groupRow(section.label, withPrior));
     const item = current[section.key];
     const priorItem = prior?.[section.key];
+    // بنود القسم: بند لكل حساب مقابل بمبلغه الصافي — كانت القائمة تطبع
+    // وارد/صادر مجمّعين بس، فما كانش باين إيه اللي جوّه (طلب ٢ يناير).
+    for (const flowItem of item.items ?? []) {
+      const priorFlow = (priorItem?.items ?? []).find((candidate) => candidate.code === flowItem.code);
+      rows.push({
+        cells: withPrior
+          ? [flowItem.name, money(flowItem.net), money(priorFlow?.net ?? 0)]
+          : [flowItem.name, money(flowItem.net)],
+        kind: "line",
+        indent: 12,
+      });
+    }
     rows.push({
       cells: withPrior
         ? ["وارد", money(item.inflows), money(priorItem?.inflows ?? 0)]

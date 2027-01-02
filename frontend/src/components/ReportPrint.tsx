@@ -5,7 +5,7 @@
 // الشاشة تبقى كما هي؛ هذا المكوّن للورق المطبوع فقط.
 
 import { PrintPreview, type PrintDocType, type PrintPaper } from "./PrintPreview";
-import { fmtDateArLong } from "../datesAr";
+import { fmtDateDMY } from "../dates";
 import { todayISO } from "../dates";
 
 export interface ReportPrintSection {
@@ -43,7 +43,7 @@ export function ReportPrint({
       docType={docType}
       paper={paper}
       title={title}
-      printDate={fmtDateArLong(todayISO())}
+      printDate={fmtDateDMY(todayISO())}
       meta={meta}
       onClose={onClose}
     >

@@ -12,7 +12,7 @@ import { ReportToolbar } from "../../components/ReportToolbar";
 import { hireDateOf, serialMap, sortByHireDate } from "../hr/employeeTable";
 import { DateInput } from "../../components/DateInput";
 import { Button } from "../../components/Button";
-import { fmtPeriodArLong } from "../../datesAr";
+import { fmtDateDMY } from "../../dates";
 import { monthStart, today } from "../commercial";
 import { useDefaultBranch } from "../../hooks/useDefaultBranch";
 
@@ -222,7 +222,7 @@ export default function BonusReportPage() {
         <ReportPrint
           docType="bonus_report"
           title="تقرير المكافآت"
-          period={fmtPeriodArLong(report.date_from, report.date_to)}
+          period={`${fmtDateDMY(report.date_from)} — ${fmtDateDMY(report.date_to)}`}
           note={report.basis_note}
           sections={[
             {

@@ -590,7 +590,6 @@ export default function PayrollPage() {
                     columns={[
                       { key: "c0", header: "#", width: "2.5rem", render: (row) => previewSerials.get(row.employee) ?? "" },
                       { key: "c1", header: "الموظف", text: true, width: EMPLOYEE_NAME_WIDTH, render: (row) => row.name },
-                      { key: "c1b", header: "تاريخ التعيين", render: (row) => (hireDateFor(row.employee) ? fmtDateDMY(hireDateFor(row.employee)) : "—") },
                       { key: "c2", header: "الأساسي", numeric: true, render: (row) => fmtMoney(row.basic_salary) },
                       { key: "c3", header: "الاستحقاقات", numeric: true, render: (row) => fmtMoney(row.earnings) },
                       { key: "c4", header: "الاستقطاعات", numeric: true, render: (row) => fmtMoney(row.deductions) },
@@ -601,7 +600,6 @@ export default function PayrollPage() {
                     rowKey={(row) => row.employee}
                     footer={[
                       `الإجمالي (${sortedPreviewRows.length} موظف)`,
-                      "",
                       "",
                       fmtMoney(preview.totals.basic_salary),
                       fmtMoney(preview.totals.earnings),
@@ -633,7 +631,6 @@ export default function PayrollPage() {
                         </>
                       ),
                     },
-                    { key: "c1b", header: "تاريخ التعيين", render: (r) => (hireDateFor(r.employee) ? fmtDateDMY(hireDateFor(r.employee)) : "—") },
                     { key: "c2", header: "الأساسي", numeric: true, render: (r) => fmtMoney(r.basic_salary_snapshot) },
                     { key: "c3", header: "الاستحقاقات", numeric: true, render: (r) => fmtMoney(r.earnings_total) },
                     { key: "c4", header: "الاستقطاعات", numeric: true, render: (r) => fmtMoney(r.employee_deductions_total) },

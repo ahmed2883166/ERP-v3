@@ -38,7 +38,6 @@ import { labelOfStatus } from "../../labels";
 import { DateInput } from "../../components/DateInput";
 import { ExtraOptions } from "../../components/ExtraOptions";
 import { SearchSelect } from "../../components/SearchSelect";
-import { fmtDateDMY } from "../../dates";
 
 // دورات المكافآت المربوطة بالمرتبات (فجوة HR 8).
 
@@ -604,14 +603,13 @@ export default function BonusRunsPage() {
                       columns={[
                         { key: "serial", label: "#" },
                         { key: "employee", label: "الموظف" },
-                        { key: "hire_date", label: "تاريخ التعيين" },
                         { key: "amount", label: "المبلغ" },
                         { key: "action", label: "حذف" },
                       ]}
                     >
                       {visible.length === 0 ? (
                         <tr>
-                          <td colSpan={5} className="muted">
+                          <td colSpan={4} className="muted">
                             لا أسماء مطابقة للفلتر.
                           </td>
                         </tr>
@@ -638,14 +636,6 @@ export default function BonusRunsPage() {
                                     extra: emp.code,
                                   }))}
                               />
-                            </td>
-                            <td className="nowrap muted">
-                              {(() => {
-                                const picked = (employees.data ?? []).find(
-                                  (item) => String(item.id) === row.value,
-                                );
-                                return picked?.hire_date ? fmtDateDMY(picked.hire_date) : "—";
-                              })()}
                             </td>
                             <td className="num">{fmtMoney(singleAmount || 0)}</td>
                             <td>

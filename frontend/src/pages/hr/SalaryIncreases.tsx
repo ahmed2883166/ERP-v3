@@ -19,7 +19,6 @@ import {
   type EligibilityMove,
 } from "../../components/EligibilityMoves";
 import { useDefaultBranch } from "../../hooks/useDefaultBranch";
-import { fmtDateDMY } from "../../dates";
 import {
   EMPLOYEE_NAME_WIDTH,
   hireDateOf,
@@ -732,13 +731,6 @@ export default function SalaryIncreasesPage() {
                       : []),
                     { key: "name", header: "اسم الموظف", text: true, width: EMPLOYEE_NAME_WIDTH, render: (emp: Employee) => emp.full_name_ar },
                     {
-                      key: "hire_date",
-                      header: "تاريخ التعيين",
-                      className: "nowrap",
-                      render: (emp: Employee) =>
-                        emp.hire_date ? fmtDateDMY(emp.hire_date) : "—",
-                    },
-                    {
                       key: "basic",
                       header: "الأساسي الحالي",
                       numeric: true,
@@ -778,7 +770,6 @@ export default function SalaryIncreasesPage() {
                   footer={[
                     "",
                     `متحدد ${selectedEmployees.length} من ${poolRows.length}`,
-                    "",
                     "",
                     "",
                     "",

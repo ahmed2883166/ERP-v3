@@ -680,6 +680,7 @@ export default function ChartOfAccountsPage() {
         ) : (
           <DataTable
             wrapClassName="page-height"
+            rowClassName={({ hasChildren }) => (hasChildren ? "account-parent-row" : "account-leaf-row")}
             columns={[
               {
                 key: "name_ar",
@@ -713,6 +714,19 @@ export default function ChartOfAccountsPage() {
                 render: ({ account: a }) => a.code,
               },
 
+              {
+                key: "nature",
+                header: "طبيعة الحساب",
+                width: "8.5rem",
+                render: ({ hasChildren }) => (
+                  <span
+                    className={`badge account-node-badge ${hasChildren ? "is-parent" : "is-leaf"}`}
+                    title={hasChildren ? "حساب أب: يجمع أبناءه ولا يُرحَّل عليه" : "حساب فرعي قابل للترحيل"}
+                  >
+                    {hasChildren ? "تجميعي" : "قابل للترحيل"}
+                  </span>
+                ),
+              },
               {
                 key: "kind",
                 header: "النوع",

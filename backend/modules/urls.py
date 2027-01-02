@@ -6,6 +6,7 @@ from .views import (
     ActivityListView,
     AvailableModulesView,
     DeactivateModuleView,
+    InactiveMenuPathsView,
     MyMenusView,
 )
 
@@ -16,4 +17,5 @@ urlpatterns = [
     path("deactivate/", DeactivateModuleView.as_view(), name="deactivate"),
     path("activate-activity/", ActivateActivityView.as_view(), name="activate-activity"),
     path("my-menus/", MyMenusView.as_view(), name="my-menus"),
+    path("inactive-menus/", InactiveMenuPathsView.as_view(), name="inactive-menus"),
 ]

@@ -34,6 +34,7 @@ import {
   groupMenus,
   isMenuVisible,
   KNOWN_ROUTES,
+  inactiveModuleForPath,
   moduleForPath,
   modulesForPath,
   navSearchMatches,
@@ -508,17 +509,24 @@ function RequireAnyPerm({ perms, children }: { perms: string[]; children: ReactN
 */
 function RoutePermissionGate({
   menus,
+  inactiveMenus,
   menusLoaded,
   menusError,
   children,
 }: {
   menus: MenuItem[];
+  inactiveMenus: { path: string; module: string; label_ar?: string }[];
   menusLoaded: boolean;
   menusError: string | null;
   children: ReactNode;
 }) {
   const { hasPerm, loading } = usePermissions();
   const location = useLocation();
+  // شاشة موديول غير مفعّل: صفحة واضحة بدل شاشة فاضية يرد عليها الـAPI بـ403.
+  const inactiveModule = useMemo(
+    () => inactiveModuleForPath(location.pathname, inactiveMenus),
+    [location.pathname, inactiveMenus],
+  );
   const module = useMemo(() => moduleForPath(location.pathname, menus), [location.pathname, menus]);
   // شاشة مشتركة بين موديولين (إيصال عميل، دفعة مقدمة، مدفوعات وسلف
   // الموردين): يكفي view على أي منهما — بديل لا استبدال.
@@ -536,6 +544,16 @@ function RoutePermissionGate({
           تعذّر تحميل قوائم النظام ({menusError}) — لا يمكن التأكد من صلاحية
           هذه الشاشة. أعد تحميل الصفحة.
         </div>
+      </div>
+    );
+  }
+  if (inactiveModule && !moduleForPath(location.pathname, menus)) {
+    return (
+      <div className="page">
+        <Notice tone="warning">
+          النشاط ده مش مفعّل في الشركة{inactiveModule.label_ar ? ` — «${inactiveModule.label_ar}»` : ""}. فعّله من
+          شاشة الأنشطة والإعدادات، أو ارجع للوحة التحكم.
+        </Notice>
       </div>
     );
   }
@@ -702,6 +720,10 @@ function Shell({ children }: { children: ReactNode }) {
   const location = useLocation();
   const companyId = companyIdOf(user);
   const [menus, setMenus] = useState<MenuItem[]>([]);
+  // مسارات شاشات الموديولات غير المفعّلة: التوجيه يمنع عرض شاشة فاضية.
+  const [inactiveMenus, setInactiveMenus] = useState<
+    { path: string; module: string; label_ar?: string }[]
+  >([]);
   // القوائم تُحمَّل من الخادم — قبل وصولها تُعرض أسطر هيكلية ثابتة
   // بدل قائمة فارغة تومض ثم تتبدل (وميض أول تحميل).
   const [menusLoaded, setMenusLoaded] = useState(false);
@@ -736,6 +758,11 @@ function Shell({ children }: { children: ReactNode }) {
       setMenusLoaded(false);
     }
     setMenusError(null);
+    apiGet<{ path: string; module: string; label_ar?: string }[]>(
+      `/modules/inactive-menus/?company=${companyId}`,
+    )
+      .then((list) => setInactiveMenus(Array.isArray(list) ? list : []))
+      .catch(() => setInactiveMenus([]));
     apiGet<MenuItem[]>(`/modules/my-menus/?company=${companyId}`)
       .then((list) => {
         setMenus(list);
@@ -1215,6 +1242,7 @@ function Shell({ children }: { children: ReactNode }) {
           )}
           <RoutePermissionGate
             menus={menus}
+            inactiveMenus={inactiveMenus}
             menusLoaded={menusLoaded}
             menusError={menusError}
           >

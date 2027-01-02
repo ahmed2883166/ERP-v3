@@ -136,6 +136,8 @@ export default function BonusRunsPage() {
   // مرة واحدة، وكل موظف يتسجل له مستند مستقل في السجل.
   const [singleEmployee, setSingleEmployee] = useState("");
   const [singleEmployees, setSingleEmployees] = useState<number[]>([]);
+  // فلتر جدول الموظفين المضافين: بيفلتر المعروض بس، ومبيمسحش اللي اتضاف.
+  const [singleFilter, setSingleFilter] = useState("");
   const [singleAmount, setSingleAmount] = useState("");
   const [singleDate, setSingleDate] = useState("");
   const [singleReason, setSingleReason] = useState("");
@@ -185,6 +187,7 @@ export default function BonusRunsPage() {
       );
       if (failed.length === 0) {
         setSingleEmployees([]);
+        setSingleFilter("");
         setSingleAmount("");
         setSingleReason("");
       }
@@ -541,42 +544,99 @@ export default function BonusRunsPage() {
                   code: emp.code,
                 }))}
             />
-            {singleEmployees.length > 0 && (
-              <div className="field" style={{ gridColumn: "1 / -1" }}>
-                <span>الموظفون المختارون ({singleEmployees.length})</span>
-                <div style={{ display: "flex", flexWrap: "wrap", gap: "0.4rem", marginTop: "0.35rem" }}>
-                  {singleEmployees.map((id) => {
-                    const emp = (employees.data ?? []).find((item) => item.id === id);
-                    const name = emp ? `${emp.code} — ${emp.full_name_ar}` : String(id);
-                    return (
-                      <span
-                        key={id}
-                        className="chip"
-                        style={{
-                          display: "inline-flex",
-                          alignItems: "center",
-                          gap: "0.35rem",
-                          padding: "0.2rem 0.55rem",
-                          border: "1px solid var(--border, #d0d5dd)",
-                          borderRadius: "999px",
-                          fontSize: "0.85rem",
-                        }}
-                      >
-                        {name}
-                        <button
-                          type="button"
-                          aria-label={`إزالة ${emp ? emp.full_name_ar : id}`}
-                          onClick={() => setSingleEmployees((ids) => ids.filter((item) => item !== id))}
-                          style={{ border: "none", background: "transparent", cursor: "pointer", padding: 0 }}
-                        >
-                          ✕
-                        </button>
+            {singleEmployees.length > 0 && (() => {
+              // جدول سطور بدل الشرائح (طلب أحمد ٦:٤٠ م): نفس ستايل جدول
+              // دورات المكافآت، بارتفاع ثابت وسكرول داخلي عشان ١٠٠ اسم ما
+              // يطولوش الشاشة. الفلتر بيفلتر المعروض بس ومبيمسحش المضاف.
+              const added = singleEmployees.map((id) => {
+                const emp = (employees.data ?? []).find((item) => item.id === id);
+                return { id, code: emp?.code ?? "", name: emp?.full_name_ar ?? String(id) };
+              });
+              const q = singleFilter.trim().toLocaleLowerCase("ar");
+              const shown = q
+                ? added.filter((row) =>
+                    `${row.code} ${row.name}`.toLocaleLowerCase("ar").includes(q),
+                  )
+                : added;
+              return (
+                <div className="field" style={{ gridColumn: "1 / -1" }}>
+                  <div
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      gap: "0.5rem",
+                      flexWrap: "wrap",
+                      marginBottom: "0.4rem",
+                    }}
+                  >
+                    <strong style={{ fontSize: "0.9rem" }}>الموظفون المضافون: {added.length}</strong>
+                    {q ? (
+                      <span className="muted small">
+                        — ظاهر {shown.length} من {added.length}
                       </span>
-                    );
-                  })}
+                    ) : null}
+                    <input
+                      value={singleFilter}
+                      onChange={(e) => setSingleFilter(e.target.value)}
+                      placeholder="فلتر الأسماء المضافة"
+                      aria-label="فلتر الأسماء المضافة"
+                      style={{ flex: "1 1 12rem", minWidth: 0 }}
+                    />
+                    <Button
+                      variant="outline-secondary"
+                      size="sm"
+                      type="button"
+                      onClick={() => {
+                        setSingleEmployees([]);
+                        setSingleFilter("");
+                      }}
+                    >
+                      تفريغ الكل
+                    </Button>
+                  </div>
+                  <div className="table-wrap" style={{ maxHeight: "15rem", overflowY: "auto" }}>
+                    <table className="table">
+                      <thead>
+                        <tr>
+                          <th style={{ position: "static" }}>الموظف</th>
+                          <th style={{ width: "7rem", position: "static" }}>المبلغ</th>
+                          <th style={{ width: "5rem", position: "static" }}>حذف</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {shown.length === 0 ? (
+                          <tr>
+                            <td colSpan={3} className="muted">
+                              لا أسماء مطابقة للفلتر.
+                            </td>
+                          </tr>
+                        ) : (
+                          shown.map((row) => (
+                            <tr key={row.id}>
+                              <td>{row.code ? `${row.code} — ${row.name}` : row.name}</td>
+                              <td className="num">{fmtMoney(singleAmount || 0)}</td>
+                              <td>
+                                <Button
+                                  variant="outline-danger"
+                                  size="sm"
+                                  type="button"
+                                  aria-label={`حذف ${row.name}`}
+                                  onClick={() =>
+                                    setSingleEmployees((ids) => ids.filter((item) => item !== row.id))
+                                  }
+                                >
+                                  ✕
+                                </Button>
+                              </td>
+                            </tr>
+                          ))
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
                 </div>
-              </div>
-            )}
+              );
+            })()}
             <label className="field">
               <span>المبلغ *</span>
               <input type="number" step="0.01" min="0" value={singleAmount}

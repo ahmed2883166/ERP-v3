@@ -4121,7 +4121,7 @@ def seed_default_components(company):
     specs.extend(
         [
             (
-                "OT",
+                "OVERTIME",
                 "إضافي / ساعات إضافية",
                 PayrollComponent.Kind.EARNING,
                 PayrollComponent.Method.PER_HOUR,
@@ -4129,7 +4129,7 @@ def seed_default_components(company):
                 accounts["expense"],
             ),
             (
-                "ALLOW",
+                "ALLOWANCE",
                 "علاوة",
                 PayrollComponent.Kind.EARNING,
                 PayrollComponent.Method.PERCENT_BASIC,
@@ -4137,7 +4137,7 @@ def seed_default_components(company):
                 accounts["expense"],
             ),
             (
-                "HOLIDAY",
+                "HOLIDAY-ALLOW",
                 "بدل عطلات",
                 PayrollComponent.Kind.EARNING,
                 PayrollComponent.Method.PER_DAY,
@@ -4148,7 +4148,7 @@ def seed_default_components(company):
     )
     # البنود القياسية التلاتة (إضافي/علاوة/بدل عطلات) تُصرف في كشوف مستقلة،
     # مش مع المرتب — قرار أحمد ٨:١١ م.
-    separate_codes = {"OT", "ALLOW", "HOLIDAY"}
+    separate_codes = {"OVERTIME", "ALLOWANCE", "HOLIDAY-ALLOW"}
     for code, name, kind, method, payable, expense in specs:
         component, was_created = PayrollComponent.objects.get_or_create(
             company=company,
@@ -4867,10 +4867,13 @@ def _auto_assignable_components(company_id):
     بالبدلات. المكافأة تُصرف بدورة مكافآت أو سجل مكافأة، لا بإسناد دائم.
     """
     bonus_codes = tuple(code for code, _name, _method in BONUS_TYPE_SPECS)
+    # وبنود «كشف منفصل» (إضافي/علاوة/بدل عطلات) خارج الإسناد التلقائي:
+    # تُصرف في كشوفها المستقلة، لا سطرًا شهريًا في كل قسيمة (قرار أحمد ٨:١١ م).
     return (
         PayrollComponent.objects.filter(company_id=company_id, is_active=True)
         .exclude(method__in=STATUTORY_COMPONENT_METHODS)
         .exclude(code__in=bonus_codes)
+        .exclude(payout_mode="separate")
     )
 
 

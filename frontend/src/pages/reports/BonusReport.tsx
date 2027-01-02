@@ -201,7 +201,7 @@ export default function BonusReportPage() {
             {report.branch_name && <p className="muted small">الفرع: {report.branch_name}</p>}
             <DataTable
               columns={[
-                { key: "serial", header: "#", className: "nowrap", render: (r) => bonusSerials.get(`${r.run_id}-${r.employee_id}`) ?? "" },
+                { key: "serial", header: "م", className: "nowrap", render: (r) => bonusSerials.get(`${r.run_id}-${r.employee_id}`) ?? "" },
                 { key: "employee", header: "اسم الموظف", emphasis: "name", wrap: true, render: (r) => r.employee_name },
                 { key: "amount", header: "الحافز", numeric: true, emphasis: "total", render: (r) => fmtMoney(r.amount) },
               ]}
@@ -209,22 +209,12 @@ export default function BonusReportPage() {
               rowKey={(r) => `${r.run_id}-${r.employee_id}`}
               searchable={false}
               tableClassName="table--mobile-cards"
-              renderDetailRow={(r) => (
-                <div className="muted small">
-                  البند: {r.component_name || "—"}
-                  {r.target_period_start && r.target_period_end
-                    ? ` · فترة الصرف: ${fmtPeriodArLong(r.target_period_start, r.target_period_end)}`
-                    : ""}
-                  {r.included_cycle_name ? ` · أُدرجت في دورة: ${r.included_cycle_name}` : ""}
-                </div>
-              )}
               footer={[
                 "",
                 `الإجمالي (${report.totals.employee_count} موظف · ${report.totals.run_count} دورة)`,
                 fmtMoney(report.totals.amount),
               ]}
             />
-            <p className="muted small">{report.basis_note}</p>
           </>
         )}
       </Card>

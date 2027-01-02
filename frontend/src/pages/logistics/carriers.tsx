@@ -334,6 +334,19 @@ export function CarriersPage() {
       )}
 
       <Card title="الناقلون">
+        {canCreate && (
+          <div className="row-actions" style={{ marginBottom: "0.6rem" }}>
+            <Button
+              variant="primary"
+              onClick={() => {
+                reset();
+                window.scrollTo({ top: 0, behavior: "smooth" });
+              }}
+            >
+              + إضافة ناقل
+            </Button>
+          </div>
+        )}
         <DataTable
           rows={rows}
           rowKey={(row) => row.id}

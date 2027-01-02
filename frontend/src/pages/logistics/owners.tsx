@@ -8,6 +8,7 @@ import { apiGet, apiPatch, apiPost, companyIdOf, fmtMoney, type Partner } from "
 import { useAuth } from "../../auth";
 import { Card, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
 import { DateInput } from "../../components/DateInput";
+import { SearchSelect } from "../../components/SearchSelect";
 import { Button } from "../../components/Button";
 import { TableEmpty } from "../../components/TableEmpty";
 import { useBusyGuard } from "../../hooks/useBusyGuard";
@@ -68,13 +69,30 @@ export function OwnerProfilesPage() {
   const [selected, setSelected] = useState<number | null>(null);
   const [form, setForm] = useState(EMPTY_FORM);
   const [edit, setEdit] = useState<Row | null>(null);
+  // بحث واحد يجيب الصاحب من أي معلومة يعرفها المستخدم: الاسم، رقم العضوية،
+  // التليفون، رقم اللوحة، أو البلد/المحافظة — بلا تنقّل بين شاشات.
+  const [q, setQ] = useState("");
 
   const suppliers = useLoad<Partner[]>(() => apiGet(`/partners/suppliers/?company=${companyId ?? 0}`), [companyId]);
   const countries = useLoad<CountryOption[]>(() => apiGet("/logistics/owner-profiles/countries/"), []);
   const profiles = useLoad<Row[]>(() => apiGet(`/logistics/owner-profiles/?company=${companyId ?? 0}`), [companyId]);
 
   const rows = profiles.data ?? [];
-  const current = rows.find((r) => r.id === selected) ?? rows[0] ?? null;
+  const needle = q.trim().toLocaleLowerCase("ar");
+  const shown = needle
+    ? rows.filter((r) => {
+        const hay = [
+          r.owner_name,
+          r.owner_phone,
+          r.membership_number,
+          MEMBERSHIP_LABELS[String(r.membership_type)],
+          r.country_display,
+          ...(r.vehicles ?? []).flatMap((v: Row) => [v.plate_number, v.vehicle_type, v.model]),
+        ];
+        return hay.some((part) => String(part ?? "").toLocaleLowerCase("ar").includes(needle));
+      })
+    : rows;
+  const current = shown.find((r) => r.id === selected) ?? shown[0] ?? null;
   // الموردون الذين ليس لهم ملف بعد: صاحب العربية يُختار من الموردين الموجودين
   // ولا يُنشأ مورد جديد من هذه الشاشة.
   const ownersWithoutProfile = (suppliers.data ?? []).filter(
@@ -156,17 +174,19 @@ export function OwnerProfilesPage() {
               void save();
             }}
           >
-            <label>
-              صاحب العربية
-              <select required value={form.owner} onChange={(e) => setForm({ ...form, owner: e.target.value })}>
-                <option value="">اختر…</option>
-                {ownersWithoutProfile.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.name}
-                  </option>
-                ))}
-              </select>
-            </label>
+            <SearchSelect
+              label="صاحب العربية"
+              required
+              value={form.owner}
+              onChange={(v) => setForm({ ...form, owner: v })}
+              options={ownersWithoutProfile.map((s) => ({
+                value: String(s.id),
+                label: s.name,
+                extra: String(s.phone ?? ""),
+              }))}
+              emptyLabel={null}
+              placeholder="اكتب اسم المورّد أو تليفونه"
+            />
             <label>
               البلد
               <select value={form.country} onChange={(e) => setForm({ ...form, country: e.target.value })}>
@@ -220,6 +240,22 @@ export function OwnerProfilesPage() {
       </Card>
 
       <Card title="أصحاب العربيات المسجَّلون">
+        <div className="form-grid">
+          <label>
+            بحث
+            <input
+              type="search"
+              value={q}
+              onChange={(e) => setQ(e.target.value)}
+              placeholder="الاسم، رقم العضوية، التليفون، رقم اللوحة، المحافظة"
+            />
+          </label>
+        </div>
+        {needle && (
+          <p className="muted small">
+            {shown.length === 0 ? "مفيش صاحب عربية مطابق للبحث." : `${shown.length} نتيجة من ${rows.length}.`}
+          </p>
+        )}
         <div className="table-wrap">
           <table className="table">
             <thead>
@@ -236,7 +272,10 @@ export function OwnerProfilesPage() {
             </thead>
             <tbody>
               {rows.length === 0 && <TableEmpty colSpan={8} text="لا يوجد أصحاب عربيات مسجَّلون بعد." />}
-              {rows.map((r) => (
+              {rows.length > 0 && shown.length === 0 && (
+                <TableEmpty colSpan={8} text="مفيش صاحب عربية مطابق للبحث." />
+              )}
+              {shown.map((r) => (
                 <tr key={r.id} className={current?.id === r.id ? "table-active" : undefined}>
                   <td>{r.owner_name}</td>
                   <td>{r.owner_phone || "—"}</td>

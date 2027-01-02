@@ -21,6 +21,7 @@ import { DocumentChatter } from "../../components/DocumentChatter";
 import { JournalEntryCard, JournalInlineLink } from "../../components/JournalEntryCard";
 import { AttachmentsCard } from "../../components/Attachments";
 import { ListFilters, useDebouncedValue } from "../../components/ListFilters";
+import { SearchSelect } from "../../components/SearchSelect";
 import { Card, CreatePermissionNotice, ErrorBox, Loading, PageHeader, StatusBadge, useLoad, type BadgeTone, CreateLink } from "../../components/ui";
 import { Button } from "../../components/Button";
 import { SectionTabPanel, SectionTabs } from "../../components/SectionTabs";
@@ -213,9 +214,9 @@ function InvoiceAdjustmentItemsCard({ companyId, customers }: { companyId: numbe
 function WaybillFields({ form, setForm, common }: { form: Row; setForm: (next: Row) => void; common: ReturnType<typeof useCommon> }) {
   return <>
     <Select label="الشركة المشحون لها" required value={form.shipper} onChange={(v)=>setForm({...form,shipper:v})} options={common.customers.data ?? []} />
-    <Select label="صاحب العربية" required value={form.owner} onChange={(v)=>setForm({...form,owner:v,vehicle:"",driver:""})} options={common.suppliers.data ?? []} />
+    <SearchSelect label="صاحب العربية" required value={form.owner} onChange={(v)=>setForm({...form,owner:v,vehicle:"",driver:""})} options={(common.suppliers.data ?? []).map((o)=>({value:String(o.id),label:o.name,extra:String(o.phone ?? "")}))} emptyLabel={null} placeholder="اكتب اسم صاحب العربية أو تليفونه" />
     <Select label="الفرع" value={form.branch} onChange={(v)=>setForm({...form,branch:v})} options={common.branches.data ?? []} />
-    <Select label="العربية" value={form.vehicle} onChange={(v)=>setForm({...form,vehicle:v})} options={(common.vehicles.data ?? []).filter((v)=>!form.owner || String(v.owner)===form.owner).map((v)=>({id:v.id,name:`${v.plate_number} ${v.vehicle_type ?? ""}`}))} />
+    <SearchSelect label="رقم اللوحة" value={form.vehicle} onChange={(v)=>{const veh=(common.vehicles.data ?? []).find((x)=>String(x.id)===v); setForm({...form,vehicle:v,owner:veh?String(veh.owner):form.owner,driver:""});}} options={(common.vehicles.data ?? []).filter((v)=>!form.owner || String(v.owner)===form.owner).map((v)=>({value:String(v.id),label:`${v.plate_number} ${v.vehicle_type ?? ""}`,extra:`${v.owner_name ?? ""} ${v.model ?? ""}`}))} emptyLabel={null} placeholder="اكتب رقم اللوحة" />
     <Select label="السائق" value={form.driver} onChange={(v)=>setForm({...form,driver:v})} options={(common.drivers.data ?? []).filter((d)=>!form.owner || String(d.owner)===form.owner).map((d)=>({id:d.id,name:d.name}))} />
     <Field label="من" required value={form.origin} onChange={(v)=>setForm({...form,origin:v})} />
     <Field label="إلى" required value={form.destination} onChange={(v)=>setForm({...form,destination:v})} />
@@ -808,7 +809,7 @@ export function ClaimsPage() {
   return <div><PageHeader title="المطالبات والخصومات" subtitle="عجز أو تلف أو حادث أو تأخير أو خصم شركة — بمستند واعتماد، ولا خصم صامت."/><ErrorBox message={error}/>{notice&&<div className="success-box">{notice}</div>}
     {canCreate && <Card title="مطالبة جديدة"><form className="form-grid" onSubmit={(e)=>{e.preventDefault();void run(()=>apiPost("/logistics/claims/",{...form,branch:form.branch?Number(form.branch):null,waybill:Number(form.waybill),owner:Number(form.owner)}),"تم إنشاء المطالبة كمسودة");}}>
       <Select label="البوليصة" required value={form.waybill} onChange={(v)=>{const w=(waybills.data??[]).find((x)=>String(x.id)===v);setForm({...form,waybill:v,owner:w?String(w.owner):form.owner});}} options={(waybills.data??[]).map((w)=>({id:w.id,name:`${w.number} — ${w.shipper_name} — ${w.owner_name}`}))}/>
-      <Select label="صاحب العربية" required value={form.owner} onChange={(v)=>setForm({...form,owner:v})} options={common.suppliers.data??[]}/><Select label="الفرع" value={form.branch} onChange={(v)=>setForm({...form,branch:v})} options={common.branches.data??[]}/>
+    <SearchSelect label="صاحب العربية" required value={form.owner} onChange={(v)=>setForm({...form,owner:v,vehicle:"",driver:""})} options={(common.suppliers.data ?? []).map((o)=>({value:String(o.id),label:o.name,extra:String(o.phone ?? "")}))} emptyLabel={null} placeholder="اكتب اسم صاحب العربية أو تليفونه" />
       <label>النوع<select value={form.kind} onChange={(e)=>setForm({...form,kind:e.target.value})}><option value="SHORTAGE">عجز حمولة</option><option value="ACCIDENT">حادث</option><option value="DAMAGE">تلف</option><option value="DELAY">تأخير</option><option value="SHIPPER_DEDUCTION">خصم من الشركة</option><option value="OTHER">أخرى</option></select></label>
       <Field label="المبلغ" required type="number" value={form.amount} onChange={(v)=>setForm({...form,amount:v})}/><Field label="السبب والمستند" required value={form.reason} onChange={(v)=>setForm({...form,reason:v})}/>
       <label>يخصم من<select value={form.deduction_source} onChange={(e)=>setForm({...form,deduction_source:e.target.value})}><option value="SETTLEMENT">تسوية صاحب العربية</option><option value="INSURANCE">رصيد التأمين/الادخار</option></select></label>
@@ -887,6 +888,16 @@ export function VehiclesDriversPage() {
   const [driver, setDriver] = useState<Row>({ owner: "", vehicle: "", branch: resolveDefaultBranch(), name: "", phone: "", license_number: "", is_active: true });
   // تعديل عربية أو سائق قائم: كانت الشاشة إنشاءً فقط فلا تُصحَّح لوحة أو هاتف.
   const [vehicleEdit, setVehicleEdit] = useState<number | null>(null);
+  // بحث في قايمة العربيات برقم اللوحة أو النوع أو الموديل أو صاحبها.
+  const [vq, setVq] = useState("");
+  const vNeedle = vq.trim().toLocaleLowerCase("ar");
+  const shownVehicles = (common.vehicles.data ?? []).filter(
+    (v) =>
+      !vNeedle ||
+      [v.plate_number, v.vehicle_type, v.model, v.owner_name].some((part) =>
+        String(part ?? "").toLocaleLowerCase("ar").includes(vNeedle),
+      ),
+  );
   const [driverEdit, setDriverEdit] = useState<number | null>(null);
   const run = async (fn: () => Promise<unknown>, msg: string) => {
     setError(null);
@@ -965,7 +976,8 @@ export function VehiclesDriversPage() {
       <Button plain type="submit" className="btn btn-primary" disabled={vehicleEdit !== null ? !canEdit : !canCreate}>{vehicleEdit !== null ? "حفظ التعديل" : "حفظ العربية"}</Button>
       {vehicleEdit !== null && <Button plain type="button" className="btn btn-outline-secondary" onClick={() => { setVehicleEdit(null); setVehicle({ owner: "", branch: resolveDefaultBranch(), plate_number: "", model: "", vehicle_type: "", capacity_kg: "", status: "ACTIVE", license_expiry: "", insurance_policy_no: "", insurance_expiry: "", odometer_km: "", maintenance_interval_km: "", last_maintenance_km: "" }); }}>إلغاء التعديل</Button>}
     </form>
-      <div className="table-wrap"><table className="table"><thead><tr><th>اللوحة</th><th>صاحب العربية</th><th>النوع</th><th>الموديل</th><th>العداد (كم)</th><th>انتهاء الرخصة</th><th>انتهاء التأمين</th><th>الصيانة القادمة (كم)</th><th>الحالة</th>{canEdit && <th>إجراءات</th>}</tr></thead><tbody>{(common.vehicles.data ?? []).map((v) => <tr key={v.id}><td className="nowrap">{v.plate_number}</td><td>{v.owner_name || "—"}</td><td>{v.vehicle_type || "—"}</td><td>{v.model || "—"}</td><td>{v.odometer_km ?? "—"}</td><td>{fmtDateDMY(v.license_expiry)}</td><td>{fmtDateDMY(v.insurance_expiry)}</td><td>{Number(v.maintenance_interval_km ?? 0) > 0 ? Number(v.last_maintenance_km ?? 0) + Number(v.maintenance_interval_km) : "—"}</td><td>{VEHICLE_STATUS_LABELS[String(v.status)] ?? v.status}</td>{canEdit && <td><Button plain type="button" className="btn btn-sm btn-outline-primary" onClick={() => startVehicleEdit(v)}>تعديل</Button></td>}</tr>)}</tbody></table></div></Card>
+      <div className="form-grid"><label>بحث في العربيات<input type="search" value={vq} onChange={(e) => setVq(e.target.value)} placeholder="رقم اللوحة، النوع، الموديل، صاحب العربية" /></label></div>
+      <div className="table-wrap"><table className="table"><thead><tr><th>اللوحة</th><th>صاحب العربية</th><th>النوع</th><th>الموديل</th><th>العداد (كم)</th><th>انتهاء الرخصة</th><th>انتهاء التأمين</th><th>الصيانة القادمة (كم)</th><th>الحالة</th>{canEdit && <th>إجراءات</th>}</tr></thead><tbody>{shownVehicles.map((v) => <tr key={v.id}><td className="nowrap">{v.plate_number}</td><td>{v.owner_name || "—"}</td><td>{v.vehicle_type || "—"}</td><td>{v.model || "—"}</td><td>{v.odometer_km ?? "—"}</td><td>{fmtDateDMY(v.license_expiry)}</td><td>{fmtDateDMY(v.insurance_expiry)}</td><td>{Number(v.maintenance_interval_km ?? 0) > 0 ? Number(v.last_maintenance_km ?? 0) + Number(v.maintenance_interval_km) : "—"}</td><td>{VEHICLE_STATUS_LABELS[String(v.status)] ?? v.status}</td>{canEdit && <td><Button plain type="button" className="btn btn-sm btn-outline-primary" onClick={() => startVehicleEdit(v)}>تعديل</Button></td>}</tr>)}</tbody></table></div></Card>
     <Card title={driverEdit !== null ? "تعديل سائق" : "سائق جديد"}><form className="form-grid" onSubmit={(e) => { e.preventDefault(); if (driverEdit !== null ? !canEdit : !canCreate) return; void run(() => (driverEdit === null ? apiPost("/logistics/drivers/", driverPayload()) : apiPatch(`/logistics/drivers/${driverEdit}/`, driverPayload())), driverEdit === null ? "تم حفظ السائق" : "تم حفظ تعديل السائق"); }}>
       <Select label="صاحب العربية" value={driver.owner} onChange={(v) => setDriver({ ...driver, owner: v, vehicle: "" })} options={common.suppliers.data ?? []} />
       <Select label="العربية" value={driver.vehicle} onChange={(v) => setDriver({ ...driver, vehicle: v })} options={(common.vehicles.data ?? []).filter((v) => !driver.owner || String(v.owner) === driver.owner).map((v) => ({ id: v.id, name: v.plate_number }))} />

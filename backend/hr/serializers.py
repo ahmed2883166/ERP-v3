@@ -2167,6 +2167,10 @@ class BonusLineSerializer(ValidatedModelSerializer):
 
 class BonusRunSerializer(ValidatedModelSerializer):
     lines = BonusLineSerializer(many=True, read_only=True)
+    # مبالغ السطور من الشاشة: سطر لكل موظف بمبلغه، بدل قيمة واحدة للدورة
+    # كلها. اختياري — الدورة التي تُرسل قيمة ونطاقًا تُولّد سطورها عند
+    # الاعتماد كما كانت، فلا ينكسر أي مسار قديم.
+    lines_input = serializers.ListField(child=serializers.DictField(), required=False, write_only=True)
     component_name = serializers.CharField(source="component.name_ar", read_only=True)
     total_amount = serializers.SerializerMethodField()
     # دورة المكافآت لا تُقيَّد في الدفاتر بنفسها: تُسحب في دورة مرتبات، والقيد
@@ -2213,6 +2217,7 @@ class BonusRunSerializer(ValidatedModelSerializer):
             "approved_at",
             "total_amount",
             "lines",
+            "lines_input",
             "created_at",
         ]
         read_only_fields = [
@@ -2224,6 +2229,59 @@ class BonusRunSerializer(ValidatedModelSerializer):
             "approved_at",
             "created_at",
         ]
+
+    def _apply_lines(self, run, rows):
+        """سطور المكافآت المرسلة من الشاشة: سطر واحد لكل موظف بمبلغه.
+
+        الشاشة ترسل قائمة الموظفين ومبالغهم؛ الموظف المكرر أو المبلغ غير
+        الموجب مرفوض برسالة عربية بدل إنشاء سطرين لموظف واحد يُصرف له ضعف
+        المكافأة. التعديل على المسودة فقط، كما في شاشة السطور.
+        """
+        from hr.models import Employee
+
+        if run.status != BonusRun.Status.DRAFT:
+            raise serializers.ValidationError({"lines_input": "سطور المكافآت تُعدَّل في المسودة فقط."})
+        existing = {line.employee_id: line for line in run.lines.all()}
+        seen = set()
+        for row in rows:
+            try:
+                employee_id = int(row.get("employee") or 0)
+            except (TypeError, ValueError):
+                raise serializers.ValidationError({"lines_input": "سطر بلا موظف صحيح."}) from None
+            if not employee_id:
+                raise serializers.ValidationError({"lines_input": "سطر بلا موظف صحيح."})
+            if employee_id in seen:
+                raise serializers.ValidationError({"lines_input": "الموظف مكرر في السطور — سطر واحد لكل موظف."})
+            seen.add(employee_id)
+            try:
+                amount = Decimal(str(row.get("amount") or "0"))
+            except (TypeError, ValueError):
+                raise serializers.ValidationError({"lines_input": "مبلغ غير صحيح في أحد السطور."}) from None
+            if amount <= 0:
+                raise serializers.ValidationError({"lines_input": "مبلغ المكافأة يجب أن يكون أكبر من صفر."})
+            employee = Employee.objects.filter(company=run.company_id, pk=employee_id).first()
+            if employee is None:
+                raise serializers.ValidationError({"lines_input": "الموظف لا يتبع نفس الشركة."})
+            line = existing.get(employee_id)
+            if line is None:
+                BonusLine.objects.create(run=run, employee=employee, amount=amount)
+            else:
+                line.amount = amount
+                line.save(update_fields=("amount",))
+
+    def create(self, validated_data):
+        rows = validated_data.pop("lines_input", None)
+        run = super().create(validated_data)
+        if rows:
+            self._apply_lines(run, rows)
+        return run
+
+    def update(self, instance, validated_data):
+        rows = validated_data.pop("lines_input", None)
+        run = super().update(instance, validated_data)
+        if rows:
+            self._apply_lines(run, rows)
+        return run
 
     def get_total_amount(self, obj):
         return str(sum((line.amount for line in obj.lines.all()), Decimal("0")))

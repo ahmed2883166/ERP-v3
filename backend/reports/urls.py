@@ -29,6 +29,7 @@ from .views import (
     PayrollTaxView,
     EmployeeEarningsView,
     BonusReportView,
+    SeparateSheetReportView,
     SalaryIncreaseReportView,
     ApplyInsuranceWageView,
     InsuranceWageReportView,
@@ -158,6 +159,7 @@ urlpatterns = [
     path("employee-earnings/", EmployeeEarningsView.as_view(), name="employee-earnings"),
     # تقارير المرتبات الجديدة (٢٨/١٢): المكافآت · العلاوات · الدورة المجمّعة.
     path("bonus-report/", BonusReportView.as_view(), name="bonus-report"),
+    path("separate-sheet/", SeparateSheetReportView.as_view(), name="separate-sheet"),
     path("salary-increase-report/", SalaryIncreaseReportView.as_view(), name="salary-increase-report"),
     path("payroll-cycle-report/", PayrollCycleReportView.as_view(), name="payroll-cycle-report"),
     path("insurance-wage-report/", InsuranceWageReportView.as_view(), name="insurance-wage-report"),

@@ -83,6 +83,9 @@ BASELINE = (
 
 # تقارير لها تست تكرار فعلي — تُضاف هنا مع التقرير الجديد.
 DUPLICATION_TESTS = {
+    "separate_sheet_report": (
+        "reports.tests_jan2_separate_sheet.SeparateSheetDuplicationTests.test_two_applications_same_month_count_once"
+    ),
     "income_statement": (
         "reports.tests_dec29_duplicate_scenarios.SameDocumentTwiceTests."
         "test_income_statement_counts_two_documents_with_the_same_reference"

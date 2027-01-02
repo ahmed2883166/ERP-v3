@@ -276,6 +276,13 @@ try {
     if ([string]::IsNullOrWhiteSpace($Activities) -and $answers.ContainsKey("Activities")) { $Activities = $answers["Activities"] }
     if ([string]::IsNullOrWhiteSpace($CurrencyCode) -and $answers.ContainsKey("CurrencyCode")) { $CurrencyCode = $answers["CurrencyCode"] }
     if ([string]::IsNullOrWhiteSpace($Country) -and $answers.ContainsKey("Country")) { $Country = $answers["Country"] }
+    # اعتماد المنشئ لمستنده: التثبيت بينشئ **مستخدم واحد** (مدير الشركة)، فمنع
+    # الاعتماد الذاتي كان بيوقف أول فاتورة بيع عند عميل بشخص واحد. الافتراضي هنا
+    # «مسموح»، والمالك يقدر يمنعه من إعدادات الشركة بعد إنشاء مستخدم ثانٍ.
+    $allowSelfApproval = $true
+    if ($answers.ContainsKey("AllowSelfApproval")) {
+        $allowSelfApproval = ((ConvertTo-AnswerValue $answers["AllowSelfApproval"]).ToLower() -notin @("false", "0", "no", "off", "لا"))
+    }
     # كل قيمة (من المعامل أو من الملف) بتتنضّف بنفس القاعدة: BOM، مسافات طرفية،
     # وتنصيص حوالين القيمة. كلمة السر بتتنضّف هنا كمان — المعامل ممكن يوصل
     # محاطًا بتنصيص من ملف إجابات قديم.
@@ -465,6 +472,9 @@ try {
         if (-not [string]::IsNullOrWhiteSpace($CurrencyCode)) { $companyArgs += @("--currency-code", $CurrencyCode) }
         if (-not [string]::IsNullOrWhiteSpace($Country)) { $companyArgs += @("--country", $Country) }
         if (-not [string]::IsNullOrWhiteSpace($Activities)) { $companyArgs += @("--activities", $Activities) }
+        if ($allowSelfApproval) {
+            $companyArgs += @("--no-self-approval-block")
+        }
         # كلمة السر تمرّ في ملف مؤقت بترميز UTF-8 بلا BOM، لا على سطر الأوامر ولا
         # على الأنبوب. رن 50456213002 أثبت إن الهاش المخزَّن طابق اللي وصل على
         # stdin ومطابقش اللي في متغيّر البيئة — يعني الأنبوب بيغيّر البايتات.

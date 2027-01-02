@@ -198,6 +198,13 @@ export default function CustomerReceiptsPage() {
   );
   const [actionError, setActionError] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<number | null>(null);
+  // أقدم تاريخ مسموح لسند القبض: آخر سند مُرقَّم. الخادم يرفض ما قبله بعد
+  // الحفظ، فالتحذير يظهر تحت خانة التاريخ قبل الحفظ.
+  const lastReceipt = useLoad<{ last_date: string | null }>(
+    () => apiGet<{ last_date: string | null }>("/core/last-numbered-date/?kind=customer_receipt"),
+    [companyId],
+  );
+  const minReceiptDate = lastReceipt.data?.last_date ?? "";
 
   /** عكس الإيصال: يُلغي القيد ويردّ حركة الخزينة ويعيد ذمة الفواتير. */
   const reverseReceipt = async (receipt: CustomerReceipt) => {
@@ -351,6 +358,11 @@ export default function CustomerReceiptsPage() {
               <label className="field">
                 <span>التاريخ *</span>
                 <DateInput value={receiptDate} onChange={(v) => setReceiptDate(v)} required />
+                {minReceiptDate && receiptDate && receiptDate < minReceiptDate && (
+                  <p className="form-warning" style={{ color: "#b02a37", margin: "0.25rem 0 0" }}>
+                    التاريخ أقدم من آخر سند قبض مُرقَّم ({fmtDateDMY(minReceiptDate)}) — أقدم تاريخ مسموح {fmtDateDMY(minReceiptDate)}.
+                  </p>
+                )}
               </label>
               <label className="field">
                 <span>المبلغ *</span>

@@ -32,6 +32,10 @@ const MOVED_LABELS: Record<string, string> = {
 
 const movedLabel = (key: string) => MOVED_LABELS[key] ?? key.split(".").pop() ?? key;
 
+/** جهات الاتصال تُعرض في صفها المستقل بعددها من `contacts`، فإخراجها من
+ *  صفوف `moved` يمنع صفين لنفس الرقم بمسميين («جهات اتصال» و«جهات الاتصال»). */
+const CONTACTS_MODEL = "partners.PartnerContact";
+
 export function PartnerMerge({
   partner,
   isCustomer,
@@ -54,6 +58,7 @@ export function PartnerMerge({
   const [done, setDone] = useState<string | null>(null);
 
   const options = candidates.filter((candidate) => candidate.id !== partner.id);
+  const movedEntries = (preview?.moved ? Object.entries(preview.moved) : []).filter(([key]) => key !== CONTACTS_MODEL);
 
   const loadPreview = async () => {
     setError(null);
@@ -126,12 +131,12 @@ export function PartnerMerge({
           <div className="table-wrap">
             <table className="table table--compact">
               <tbody>
-                {Object.entries(preview.moved).length === 0 ? (
+                {movedEntries.length === 0 ? (
                   <tr>
                     <td>لا مستندات مرتبطة بالمكرر — سينتقل الرصيد وجهات الاتصال فقط.</td>
                   </tr>
                 ) : (
-                  Object.entries(preview.moved).map(([key, count]) => (
+                  movedEntries.map(([key, count]) => (
                     <tr key={key}>
                       <td>{movedLabel(key)}</td>
                       <td className="num">{count}</td>

@@ -1,5 +1,5 @@
 // ══ كشف توقيعات المكافآت بأربعة أعمدة (٢٩/١٢/٢٠٢٦) — مبنية على main c6ab9684 ══
-// اسم الموظف · الدورة · المبلغ · التوقيع — صف واحد لكل موظف وإجمالي تحت،
+// اسم الموظف · الكشف · المبلغ · التوقيع — صف واحد لكل موظف وإجمالي تحت،
 // في الجدول والطباعة والإكسل. التقرير التفصيلي (١٥ عمود) في /reports/bonus-report
 // زي ما هو. وباقي الكشوف (العلاوات · بدل العطلات) كما هي.
 // ══ النسخة النهائية الكاملة (٢٨/١٢/٢٠٢٦) — تشمل كل تعديلات اليوم ══
@@ -40,7 +40,7 @@ interface Decision {
 interface BonusSheet {
   run: { id: number; title: string; calculation: string; component_name: string } | null;
   mode: "fixed" | "percent" | "days";
-  // كشف التوقيعات بأربعة أعمدة (قرار أحمد ٢٩/١٢): اسم الموظف · الدورة · المبلغ · التوقيع.
+  // كشف التوقيعات بأربعة أعمدة (قرار أحمد ٢٩/١٢): اسم الموظف · الكشف · المبلغ · التوقيع.
   rows: { employee_name: string; run_title: string; amount: string; basic?: string; days?: string }[];
   totals: { amount: string; employee_count: number };
   notes: string[];
@@ -165,12 +165,12 @@ export default function SignatureSheetsPage() {
         {tab === "bonus" ? (
           <div className="form-grid">
             <label className="field">
-              <span>دورة المكافآت</span>
+              <span>كشف المكافآت</span>
               <select
                 value={runId ?? ""}
                 onChange={(e) => setRunId(e.target.value ? Number(e.target.value) : null)}
               >
-                <option value="">— اختر الدورة —</option>
+                <option value="">— اختر الكشف —</option>
                 {(runs.data ?? []).map((run) => (
                   <option key={run.id} value={run.id}>
                     {run.title}
@@ -199,12 +199,12 @@ export default function SignatureSheetsPage() {
         ) : (
           <div className="form-grid">
             <label className="field">
-              <span>دورة بدل العطلات</span>
+              <span>كشف بدل العطلات</span>
               <select
                 value={holidayRunId ?? ""}
                 onChange={(e) => setHolidayRunId(e.target.value ? Number(e.target.value) : null)}
               >
-                <option value="">— اختر الدورة —</option>
+                <option value="">— اختر الكشف —</option>
                 {(holidayRuns.data ?? []).map((run) => (
                   <option key={run.id} value={run.id}>
                     {run.title}
@@ -245,14 +245,14 @@ export default function SignatureSheetsPage() {
           <ErrorBox message={error} />
         ) : tab === "bonus" ? (
           !bonusData?.run ? (
-            <EmptyState title="اختر دورة مكافآت لعرض الكشف." />
+            <EmptyState title="اختر كشف مكافآت لعرض الكشف." />
           ) : bonusData.rows.length === 0 ? (
-            <EmptyState title="لا سطور في هذه الدورة." />
+            <EmptyState title="لا سطور في هذه الكشف." />
           ) : (
             <DataTable
               columns={[
                 { key: "name", header: "اسم الموظف", text: true, render: (r) => r.employee_name },
-                { key: "run", header: "الدورة", render: (r) => r.run_title ?? bonusData.run?.title ?? "" },
+                { key: "run", header: "الكشف", render: (r) => r.run_title ?? bonusData.run?.title ?? "" },
                 { key: "amount", header: "المبلغ", numeric: true, render: (r) => fmtMoney(r.amount) },
                 { key: "sign", header: "التوقيع", render: () => "" },
               ]}
@@ -270,9 +270,9 @@ export default function SignatureSheetsPage() {
           )
         ) : tab === "holiday" ? (
           !holidayData?.run ? (
-            <EmptyState title="اختر دورة بدل عطلات لعرض الكشف." />
+            <EmptyState title="اختر كشف بدل عطلات لعرض الكشف." />
           ) : holidayData.rows.length === 0 ? (
-            <EmptyState title="لا سطور في هذه الدورة." />
+            <EmptyState title="لا سطور في هذه الكشف." />
           ) : (
             <DataTable
               columns={[
@@ -342,8 +342,8 @@ export default function SignatureSheetsPage() {
           note={bonusData.notes.join(" ")}
           sections={[
             {
-              // أربعة أعمدة ثابتة (قرار أحمد ٢٩/١٢): اسم الموظف · الدورة · المبلغ · التوقيع.
-              columns: ["اسم الموظف", "الدورة", "المبلغ", "التوقيع"],
+              // أربعة أعمدة ثابتة (قرار أحمد ٢٩/١٢): اسم الموظف · الكشف · المبلغ · التوقيع.
+              columns: ["اسم الموظف", "الكشف", "المبلغ", "التوقيع"],
               rows: bonusData.rows.map((r) => [
                 r.employee_name,
                 r.run_title ?? bonusData.run?.title ?? "",

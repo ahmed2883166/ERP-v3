@@ -1,4 +1,4 @@
-// ══ تابات دورة المرتبات (٢٩/١٢/٢٠٢٦) — مبنية على main c6ab9684 ══
+// ══ تابات كشف المرتبات (٢٩/١٢/٢٠٢٦) — مبنية على main c6ab9684 ══
 // الاحتساب (احتساب · معاينة · إرسال للمراجعة · اعتماد · إرجاع لمسودة · النتائج)
 // البنود (إجمالي كل بند + بنود الموظفين + إلغاء خصم جزاء)
 // الصرف (ملخص المبالغ · ترحيل · عكس ترحيل · عكس صرف · عرض القيد هنا · الصرف
@@ -59,7 +59,7 @@ const STATUS_LABELS: Record<string, string> = {
   paid: "تم الصرف",
 };
 
-/** لون شارة حالة الدورة: مسودة رمادي، احتساب/مرحّلة أزرق، مراجعة كهرماني،
+/** لون شارة حالة الكشف: مسودة رمادي، احتساب/مرحّلة أزرق، مراجعة كهرماني،
  *  معتمدة/مصروفة أخضر — نفس دلالات شارات المستندات في البرنامج. */
 const STATUS_TONE: Record<string, BadgeTone> = {
   draft: "grey",
@@ -81,7 +81,7 @@ function today(): string {
 }
 
 export default function PayrollPage() {
-  // الدورة اللي قيدها مفتوح على الشاشة (قاعدة ٢٧ ديسمبر).
+  // الكشف اللي قيدها مفتوح على الشاشة (قاعدة ٢٧ ديسمبر).
   const [journalCycle, setJournalCycle] = useState<number | null>(null);
   const { user } = useAuth();
   const { hasPerm } = usePermissions();
@@ -90,7 +90,7 @@ export default function PayrollPage() {
   const canPost = hasPerm("hr:post") && companyWide;
   const canApprove = hasPerm("hr:approve") && companyWide;
   const canReverse = hasPerm("hr:reverse") && companyWide;
-  // قيود الدورة تُفتح في شاشة قيود اليومية، فتحتاج صلاحية عرض الحسابات.
+  // قيود الكشف تُفتح في شاشة قيود اليومية، فتحتاج صلاحية عرض الحسابات.
   const canViewJournals = hasPerm("accounting:view");
   const canDelete = hasPerm("hr:delete") && companyWide;
   const companyId = companyIdOf(user);
@@ -109,7 +109,7 @@ export default function PayrollPage() {
   const isNew = Boolean(useMatch("/hr/payroll/new"));
   const navigate = useNavigate();
 
-  // فلتر الحالة (طلب أحمد ٢٨/١٢): دورات المرتبات كانت بلا أي فلتر حالة.
+  // فلتر الحالة (طلب أحمد ٢٨/١٢): كشوف المرتبات كانت بلا أي فلتر حالة.
   const [statusFilter, setStatusFilter] = useState("");
   const [formError, setFormError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -120,7 +120,7 @@ export default function PayrollPage() {
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [expanded, setExpanded] = useState<Record<number, boolean>>({});
   const [payAccount, setPayAccount] = useState("");
-  // تابات دورة المرتبات (قرار أحمد ٢٩/١٢): الاحتساب · البنود · الصرف —
+  // تابات كشف المرتبات (قرار أحمد ٢٩/١٢): الاحتساب · البنود · الصرف —
   // كل تاب بشغله، بدل صفحة واحدة طويلة فيها كل حاجة مع بعض.
   const [cycleTab, setCycleTab] = useState<"calc" | "lines" | "pay">("calc");
   // قايمة الفترات تحت الكشف (طلب أحمد ٧:٤٦ م): عنوان ظاهر وعدد، وتفتح وتتقفل.
@@ -166,7 +166,7 @@ export default function PayrollPage() {
     () => (selectedId ? hrApi.cycles.get(selectedId) : Promise.resolve(null)),
     [selectedId],
   );
-  // المتبقي على الدورة المفتوحة: زر الصرف يقول كام فاضل، والدفعات السابقة تبان.
+  // المتبقي على الكشف المفتوحة: زر الصرف يقول كام فاضل، والدفعات السابقة تبان.
   const payStatus = useLoad(
     () => (selectedId ? hrApi.cycles.paymentStatus(selectedId) : Promise.resolve(null)),
     [selectedId, cycles.data],
@@ -180,7 +180,7 @@ export default function PayrollPage() {
     if (selectedId) detail.setData(await hrApi.cycles.get(selectedId));
   };
 
-  /** إلغاء خصم جزاء من الدورة: يُشال من المرتب ويبقى في سجل الجزاء. */
+  /** إلغاء خصم جزاء من الكشف: يُشال من المرتب ويبقى في سجل الجزاء. */
   const dismissDisciplinaryLine = async (lineId: number) => {
     if (!selectedId) return;
     setActionError(null);
@@ -216,7 +216,7 @@ export default function PayrollPage() {
       navigate("/hr/payroll");
       setSelectedId(created.id);
     } catch (err) {
-      setFormError(err instanceof Error ? err.message : "تعذّر إنشاء الدورة");
+      setFormError(err instanceof Error ? err.message : "تعذّر إنشاء الكشف");
     } finally {
       setSaving(false);
     }
@@ -225,11 +225,11 @@ export default function PayrollPage() {
   // إجراءات المرتبات لا رجعة فيها: اعتماد/ترحيل/صرف/عكس — كلها كانت
   // بضغطة واحدة بلا تأكيد، وضغطة خاطئة تنشئ قيدًا أو تصرف خزينة.
   const ACTION_CONFIRM: Record<string, string> = {
-    approve: "اعتماد دورة المرتبات؟ بعد الاعتماد لا تعديل على القسائم.",
+    approve: "اعتماد كشف المرتبات؟ بعد الاعتماد لا تعديل على القسائم.",
     post: "ترحيل استحقاق المرتبات؟ سيُنشأ قيد محاسبي لكل فرع.",
     pay: "صرف المرتبات من الخزينة؟ سيُنشأ قيد صرف وحركة خزينة.",
     reverse_payment: "عكس صرف المرتبات؟ سيُردّ الصافي للخزينة بقيد عكسي.",
-    reverse_posting: "عكس ترحيل المرتبات؟ سيُعكس قيد الاستحقاق وتعود الدورة معتمدة.",
+    reverse_posting: "عكس ترحيل المرتبات؟ سيُعكس قيد الاستحقاق وتعود الكشف معتمدة.",
   };
 
   const runAction = async (id: number, key: string, fn: () => Promise<unknown>) => {
@@ -249,18 +249,18 @@ export default function PayrollPage() {
 
   const deleteCycle = async (cycle: PayrollCycle) => {
     if (!canDelete) return;
-    if (!window.confirm(`حذف دورة ${cycle.period_start} — ${cycle.period_end}؟`)) return;
+    if (!window.confirm(`حذف كشف ${cycle.period_start} — ${cycle.period_end}؟`)) return;
     try {
       await hrApi.cycles.remove(cycle.id);
       if (selectedId === cycle.id) setSelectedId(null);
       await refreshCycles();
     } catch (err) {
-      setActionError(err instanceof Error ? err.message : "تعذّر حذف الدورة");
+      setActionError(err instanceof Error ? err.message : "تعذّر حذف الكشف");
     }
   };
 
   const cycle = detail.data ?? null;
-  // بنود الدورة مسطّحة: كل سطر بموظفه، وإجمالي لكل بند على حدة —
+  // بنود الكشف مسطّحة: كل سطر بموظفه، وإجمالي لكل بند على حدة —
   // تاب «البنود» بيقرأ من الاتنين دول، وتاب «الصرف» من إجماليات النتائج.
   type ResultLine = {
     id: number;
@@ -396,7 +396,7 @@ export default function PayrollPage() {
             ) : null}
             <div className="form-actions">
               <Button variant="primary" type="submit" disabled={saving}>
-                {saving ? "جارٍ الإنشاء…" : "إنشاء الدورة"}
+                {saving ? "جارٍ الإنشاء…" : "إنشاء الكشف"}
               </Button>
               <Link className="btn btn-outline-secondary" to="/hr/payroll">رجوع للقائمة</Link>
             </div>
@@ -415,7 +415,7 @@ export default function PayrollPage() {
             <ErrorBox message={detail.error} />
           ) : (
             <>
-              {/* تابات الدورة: الاحتساب (إجراءات الحساب والنتائج) · البنود
+              {/* تابات الكشف: الاحتساب (إجراءات الحساب والنتائج) · البنود
                   (إجمالي كل بند + بنود الموظفين) · الصرف (الترحيل والصرف
                   والقيود وملخص المبالغ). */}
               <div className="row-actions" style={{ marginBottom: "0.75rem" }}>
@@ -567,7 +567,7 @@ export default function PayrollPage() {
                             tableClassName="table--mobile-cards"
                           />
                           <p className="muted small" style={{ marginTop: "0.35rem" }}>
-                            «إلغاء الخصم» بيشيل الجزاء من مرتب الدورة دي بس، والجزاء نفسه بيفضل في سجله.
+                            «إلغاء الخصم» بيشيل الجزاء من مرتب الكشف دي بس، والجزاء نفسه بيفضل في سجله.
                           </p>
                         </div>
                       )}
@@ -607,14 +607,14 @@ export default function PayrollPage() {
                     variant="outline-secondary"
                     type="button"
                     disabled={acting === `${cycle.id}:revert`}
-                    title="يرجع الدورة مسودة للتعديل — لو مرحّلة يُعكس قيدها. ممنوع بعد الصرف."
+                    title="يرجع الكشف مسودة للتعديل — لو مرحّلة يُعكس قيدها. ممنوع بعد الصرف."
                     onClick={() => {
                       const paid = cycle.status === "paid";
                       const warning = paid
-                        ? "الدورة مصروفة من الخزينة — اعكس الصرف الأول قبل الإرجاع لمسودة."
+                        ? "الكشف مصروفة من الخزينة — اعكس الصرف الأول قبل الإرجاع لمسودة."
                         : cycle.status === "posted"
-                          ? "الدورة مرحّلة: هيتعمل قيد عكسي للترحيل، وتُمسح نتائج الاحتساب، وترجع مسودة. تكمل؟"
-                          : "هتُمسح نتائج الاحتساب وترجع الدورة مسودة للتعديل. تكمل؟";
+                          ? "الكشف مرحّلة: هيتعمل قيد عكسي للترحيل، وتُمسح نتائج الاحتساب، وترجع مسودة. تكمل؟"
+                          : "هتُمسح نتائج الاحتساب وترجع الكشف مسودة للتعديل. تكمل؟";
                       if (!window.confirm(warning)) return;
                       void runAction(cycle.id, "revert", () => hrApi.cycles.revertToDraft(cycle.id));
                     }}
@@ -726,7 +726,7 @@ export default function PayrollPage() {
                 )}
                   </div>
 
-              {/* قيود الدورة: تظهر بعد الترحيل فقط — قبله مفيش قيود أصلًا
+              {/* قيود الكشف: تظهر بعد الترحيل فقط — قبله مفيش قيود أصلًا
                   (قرار أحمد ٢٧/١٢: اللينك بعد الحفظ/الترحيل، مش زرار دائم). */}
               {(cycle.status === "posted" || cycle.status === "paid") && canViewJournals && (
                 <div style={{ marginBottom: "0.6rem" }}>
@@ -743,7 +743,7 @@ export default function PayrollPage() {
                     className="btn btn-sm btn-outline-secondary"
                     to={`/accounting/journals?source_type=payroll&source_id=${cycle.id}`}
                   >
-                    قيود اليومية — قيود هذه الدورة
+                    قيود اليومية — قيود هذه الكشف
                   </Link>
                 </div>
               )}
@@ -752,7 +752,7 @@ export default function PayrollPage() {
                   <JournalEntryCard
                     sourceType="payroll"
                     sourceId={cycle.id}
-                    title={`قيود دورة ${fmtDateDMY(cycle.period_start)} — ${fmtDateDMY(cycle.period_end)}`}
+                    title={`قيود كشف ${fmtDateDMY(cycle.period_start)} — ${fmtDateDMY(cycle.period_end)}`}
                     onClose={() => setJournalCycle(null)}
                   />
                 </div>
@@ -808,7 +808,7 @@ export default function PayrollPage() {
                   </div>
                   {payStatus.data && (
                     <p className="small muted" style={{ gridColumn: "1 / -1", margin: 0 }}>
-                      صافي الدورة {fmtMoney(payStatus.data.due)} · اتصرف{" "}
+                      صافي الكشف {fmtMoney(payStatus.data.due)} · اتصرف{" "}
                       {fmtMoney(payStatus.data.paid)} · <strong>المتبقي {fmtMoney(payStatus.data.remaining)}</strong>
                       {payStatus.data.payments.length > 0 && (
                         <>
@@ -874,7 +874,7 @@ export default function PayrollPage() {
         ) : cycles.error ? (
           <ErrorBox message={cycles.error} />
         ) : (cycles.data ?? []).length === 0 ? (
-          <EmptyState title="لا توجد دورات مرتبات بعد." />
+          <EmptyState title="لا توجد كشوف مرتبات بعد." />
         ) : (
           <DataTable
             columns={[

@@ -124,7 +124,7 @@ export function SocialInsurancePage() {
         ) : !report ? (
           <EmptyState title="لا توجد بيانات." />
         ) : report.rows.length === 0 ? (
-          <ReportEmpty from={applied.from} to={applied.to} hint="لا توجد دورات مرتبات معتمدة في هذه الفترة — اعتمد دورة مرتبات أولًا أو وسّع الفترة." />
+          <ReportEmpty from={applied.from} to={applied.to} hint="لا توجد كشوف مرتبات معتمدة في هذه الفترة — اعتمد كشف مرتبات أولًا أو وسّع الفترة." />
         ) : (
           <>
             <p className="muted">{report.system_name_ar}</p>
@@ -151,7 +151,7 @@ export function SocialInsurancePage() {
                   : []),
                 {
                   key: "period",
-                  header: "الدورة",
+                  header: "الكشف",
                   className: "nowrap",
                   width: "9rem",
                   render: (r) => `${r.period_start} ← ${r.period_end}`,
@@ -221,7 +221,7 @@ export function SocialInsurancePage() {
                 ) : null
               }
               footer={[
-                `الإجمالي (${report.totals.employee_count} موظف — ${report.totals.cycle_count} دورة)`,
+                `الإجمالي (${report.totals.employee_count} موظف — ${report.totals.cycle_count} كشف)`,
                 ...(country === "SA" ? [null] : []),
                 null,
                 null,

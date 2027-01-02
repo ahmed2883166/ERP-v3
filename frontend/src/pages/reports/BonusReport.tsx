@@ -1,5 +1,5 @@
-// تقرير المكافآت: سطر لكل مكافأة موظف داخل دورة مكافآت.
-// الفترة على فترة الصرف المستهدفة للدورة (الشهر اللي المكافأة تتحسب فيه)،
+// تقرير المكافآت: سطر لكل مكافأة موظف داخل كشف مكافآت.
+// الفترة على فترة الصرف المستهدفة للكشف (الشهر اللي المكافأة تتحسب فيه)،
 // والأرقام من سطور المكافأة المخزّنة نفسها — لا إعادة حساب.
 import { useState } from "react";
 import { apiGet, companyIdOf, fmtMoney, type Department, type Employee } from "../../api";
@@ -59,7 +59,7 @@ const CALCULATIONS = [
 
 const STATUSES = [
   { value: "draft", label: "مسودة" },
-  { value: "approved", label: "معتمدة — بانتظار دورة مرتبات" },
+  { value: "approved", label: "معتمدة — بانتظار كشف مرتبات" },
   { value: "included", label: "أُدرجت في المرتبات" },
   { value: "cancelled", label: "ملغاة" },
 ];
@@ -112,7 +112,7 @@ export default function BonusReportPage() {
     <div>
       <PageHeader
         title="تقرير المكافآت"
-        subtitle="كل مكافأة موظف داخل دورة مكافآت: النوع والأساس والمبلغ والدورة وحالتها"
+        subtitle="كل مكافأة موظف داخل كشف مكافآت: النوع والأساس والمبلغ والكشف وحالتها"
       />
       <Card title="الفلاتر">
         <div className="form-grid">
@@ -211,7 +211,7 @@ export default function BonusReportPage() {
               tableClassName="table--mobile-cards"
               footer={[
                 "",
-                `الإجمالي (${report.totals.employee_count} موظف · ${report.totals.run_count} دورة)`,
+                `الإجمالي (${report.totals.employee_count} موظف · ${report.totals.run_count} كشف)`,
                 fmtMoney(report.totals.amount),
               ]}
             />

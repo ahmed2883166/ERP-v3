@@ -237,7 +237,7 @@ export default function InsuranceSettlementsPage() {
             {documents.loading ? (
               <Loading />
             ) : !documents.data?.length ? (
-              <EmptyState title="لا مستندات بعد" description="أنشئ مستند الشهر بعد ترحيل دورة المرتبات." />
+              <EmptyState title="لا مستندات بعد" description="أنشئ مستند الشهر بعد ترحيل كشف المرتبات." />
             ) : (
               <div className="table-responsive-none">
                 <DataTable
@@ -439,7 +439,7 @@ export default function InsuranceSettlementsPage() {
             </div>
             {preview && preview.total_amount === "0" && (
               <div className="text-muted small mt-2">
-                لا مستحق مرحّل لهذا الشهر — رحّل دورة المرتبات أولًا. آخر مستند: {fmtDateDMY(todayISO())}
+                لا مستحق مرحّل لهذا الشهر — رحّل كشف المرتبات أولًا. آخر مستند: {fmtDateDMY(todayISO())}
               </div>
             )}
           </form>

@@ -1,5 +1,5 @@
 // ══ النسخة النهائية الكاملة (٢٨/١٢/٢٠٢٦) — تشمل كل تعديلات اليوم ══
-// ١) طريقة «عدد أيام»: أيام الدورة × أجر اليوم، بلقطات (days/daily_rate) على السطر.
+// ١) طريقة «عدد أيام»: أيام الكشف × أجر اليوم، بلقطات (days/daily_rate) على السطر.
 // ٢) تابات الأهلية (المستحقون/المستبعدون) مع نقل تلقائي وتحديد الكل افتراضيًا.
 // ٣) حدود المكافأة: حد أدنى/أقصى (مبلغ أو نسبة من أساسي كل موظف) — فاضية = بلا قيد،
 //    والتحقق لما يتملّوا بس.
@@ -40,7 +40,7 @@ import { ExtraOptions } from "../../components/ExtraOptions";
 import { SearchSelect } from "../../components/SearchSelect";
 import { hireDateOf, serialMap, sortByHireDate } from "./employeeTable";
 
-// دورات المكافآت المربوطة بالمرتبات (فجوة HR 8).
+// كشوف المكافآت المربوطة بالمرتبات (فجوة HR 8).
 
 interface BonusLineRow {
   id: number; employee_name: string; amount: string; included_cycle: number | null; included_at: string | null;
@@ -48,18 +48,18 @@ interface BonusLineRow {
 interface BonusRun {
   id: number; title: string; component_name: string; scope: string; calculation: string;
   value: string; status: string; total_amount: string; lines: BonusLineRow[];
-  // دورة المرتبات التي سحبت المكافأة وحالتها: القيد يُرحَّل معها لا مع
-  // دورة المكافآت، فلينك «قيود اليومية» يظهر بعد ترحيلها فقط.
+  // كشف المرتبات التي سحبت المكافأة وحالتها: القيد يُرحَّل معها لا مع
+  // كشف المكافآت، فلينك «قيود اليومية» يظهر بعد ترحيلها فقط.
   payroll_cycle: number | null;
   payroll_cycle_status: string | null;
   payroll_cycle_period: string | null;
   payroll_cycle_label: string | null;
-  // الفترة المستهدفة: أي دورة مرتبات تُسحب فيها المكافأة (اختيارية، بطرفيها معًا).
+  // الفترة المستهدفة: أي كشف مرتبات تُسحب فيها المكافأة (اختيارية، بطرفيها معًا).
   target_period_start: string | null; target_period_end: string | null;
 }
 
 const STATUS: Record<string, string> = {
-  draft: "مسودة", approved: "معتمدة — بانتظار دورة مرتبات", included: "أُدرجت في المرتبات", cancelled: "ملغاة",
+  draft: "مسودة", approved: "معتمدة — بانتظار كشف مرتبات", included: "أُدرجت في المرتبات", cancelled: "ملغاة",
 };
 const SCOPE: Record<string, string> = { all: "الكل", department: "إدارة", list: "قائمة" };
 // حالات الموظف المعروضة — نفس قيم شاشة الموظفين (Employees.tsx: EMP_STATUS_LABELS).
@@ -110,7 +110,7 @@ export default function BonusRunsPage() {
   const [department, setDepartment] = useState("");
   const [selected, setSelected] = useState<number[]>([]);
   // تابا قايمة الموظفين: التقسيم على **حالة الاختيار** لا على الأهلية —
-  // «المستحقين» من اخترتهم للدورة، و«غير مستحقين» باقي موظفي الشركة
+  // «المستحقين» من اخترتهم للكشف، و«غير مستحقين» باقي موظفي الشركة
   // للإضافة منهم. الافتراضي: المستحقين، وإن لم يُختر أحد فالباقي مباشرة.
   // تابا الموظفين: مستحقون (يقبلهم الخادم) وغير مستحقين (بسبب مكتوب).
   const [employeeTab, setEmployeeTab] = useState<"eligible" | "excluded" | null>(null);
@@ -120,7 +120,7 @@ export default function BonusRunsPage() {
   const [moves, setMoves] = useState<EligibilityMove[]>([]);
   // نتيجة «إضافة الكل»: كم اتضاف وكم اتجاهل (غير النشط لا يقبله الخادم).
   const [calculation, setCalculation] = useState("fixed");
-  // طريقة «عدد أيام»: الأيام على مستوى الدورة (قرار أحمد ٢٨/١٢).
+  // طريقة «عدد أيام»: الأيام على مستوى الكشف (قرار أحمد ٢٨/١٢).
   const [days, setDays] = useState("");
   // حدود المكافأة (اختيارية): فاضية = بلا قيد.
   const [minValue, setMinValue] = useState("");
@@ -128,12 +128,12 @@ export default function BonusRunsPage() {
   const [maxValue, setMaxValue] = useState("");
   const [maxType, setMaxType] = useState("fixed");
   const [value, setValue] = useState("");
-  // الفترة المستهدفة: بلا طرفيها تبقى المكافأة على السلوك القديم (أول دورة
+  // الفترة المستهدفة: بلا طرفيها تبقى المكافأة على السلوك القديم (أول كشف
   // مرتبات تشمل الموظف بعد الاعتماد)، فالحقلان اختياريان.
   const [targetStart, setTargetStart] = useState("");
   const [targetEnd, setTargetEnd] = useState("");
   const [selectedRun, setSelectedRun] = useState<number | null>(null);
-  // سطور المكافآت: الدورة تولّدها من النطاق عند الاعتماد، أو تُدخل يدويًا
+  // سطور المكافآت: الكشف تولّدها من النطاق عند الاعتماد، أو تُدخل يدويًا
   // في المسودة (سطر لكل موظف بمبلغ مختلف). الخادم يسمح بالإضافة والتعديل
   // في المسودة فقط، والإجمالي محسوب من السطور فلا يتضارب.
   const [lineAmounts, setLineAmounts] = useState<Record<number, string>>({});
@@ -160,7 +160,7 @@ export default function BonusRunsPage() {
     finally { setBusy(false); }
   };
 
-  // اسم بديل: داخل لوحة التفاصيل يوجد متغير محلي باسم run (الدورة المختارة).
+  // اسم بديل: داخل لوحة التفاصيل يوجد متغير محلي باسم run (الكشف المختارة).
   const performRun = run;
 
   /** تسجيل مكافأة لموظف واحد — سجل فقط، لا يدخل المرتب ولا يصرف. */
@@ -261,12 +261,12 @@ export default function BonusRunsPage() {
   return (
     <div>
       <PageHeader
-        title={isNew ? "دورة مكافآت جديدة" : "دورات المكافآت"}
+        title={isNew ? "كشف مكافآت جديدة" : "كشوف المكافآت"}
         subtitle={isNew ? "املأ البيانات واحفظ — ترجع للقائمة تلقائيًا" : "المعتمدة تُسحب في أول احتساب مرتبات يشمل الموظف — مرة واحدة فقط"}
       />
       <ErrorBox message={error} />
       {isNew && canCreate && (
-        <Card title="بيانات الدورة">
+        <Card title="بيانات الكشف">
           <form className="form-grid" onSubmit={submit}>
             <label className="field"><span>العنوان *</span><input value={title} onChange={(e) => setTitle(e.target.value)} required /></label>
             <label className="field"><span>عنصر المرتب (استحقاق) *</span>
@@ -334,7 +334,7 @@ export default function BonusRunsPage() {
             </ExtraOptions>
             {scope === "list" && (() => {
               const all = employees.data ?? [];
-              // «مستحق» = من يقبله الخادم في الدورة (نشط/إجازة/إجازة بدون راتب)،
+              // «مستحق» = من يقبله الخادم في الكشف (نشط/إجازة/إجازة بدون راتب)،
               // و«غير مستحق» = الباقي بسبب مكتوب (استقالة · تقاعد · موقوف).
               // الاختيار بعلامة في التابين، والإجمالي على المتحدد فعلًا.
               const serverAccepts = (emp: Employee) =>
@@ -702,10 +702,10 @@ export default function BonusRunsPage() {
             columns={[
               {
                 key: "c1",
-                header: "الدورة",
+                header: "الكشف",
                 text: true,
                 // النطاق كان عمودًا كاملًا وكان بيوسّع الجدول بره الشاشة؛ بقى
-                // سطرًا ثانويًا تحت اسم الدورة — نفس المعلومة بلا عمود زيادة.
+                // سطرًا ثانويًا تحت اسم الكشف — نفس المعلومة بلا عمود زيادة.
                 render: (r) => (
                   <>
                     <div>{r.title}</div>
@@ -732,18 +732,18 @@ export default function BonusRunsPage() {
                   <>{r.status === "draft" && canApprove && (
                     <Button variant="primary" size="sm" type="button" disabled={busy} onClick={() => {
                         if (!window.confirm(
-                          `اعتماد دورة المكافآت «${r.title}» بإجمالي ${fmtMoney(r.total_amount)}؟ المعتمدة تُسحب في أول احتساب مرتبات يشمل الموظف مرة واحدة، ولا تُعدَّل بعد الاعتماد.`,
+                          `اعتماد كشف المكافآت «${r.title}» بإجمالي ${fmtMoney(r.total_amount)}؟ المعتمدة تُسحب في أول احتساب مرتبات يشمل الموظف مرة واحدة، ولا تُعدَّل بعد الاعتماد.`,
                         )) return;
                         void run(() => apiPost(`/hr/bonus-runs/${r.id}/approve/`, {}));
                       }}>اعتماد</Button>
                   )}{" "}{r.status === "approved" && canEdit && r.lines.some((l) => l.included_cycle && !l.included_at) && (
-                    <Button variant="primary" size="sm" type="button" disabled={busy} onClick={() => { if (window.confirm("فك قفل السطور المسحوبة في دورة مرتبات لم تُعتمد بعد؟")) void run(() => apiPost(`/hr/bonus-runs/${r.id}/release/`, {})); }}>
+                    <Button variant="primary" size="sm" type="button" disabled={busy} onClick={() => { if (window.confirm("فك قفل السطور المسحوبة في كشف مرتبات لم تُعتمد بعد؟")) void run(() => apiPost(`/hr/bonus-runs/${r.id}/release/`, {})); }}>
                       فك القفل
                     </Button>
                   )}{r.lines.length > 0 && (
                     <>
                       {/* ورقة يوقّعها الموظف: الكود · الاسم · المستحق · التوقيع —
-                          وزيادة الأساسي في دورة «نسبة من الأساسي». */}
+                          وزيادة الأساسي في كشف «نسبة من الأساسي». */}
                       <Button variant="outline-secondary" size="sm" type="button" onClick={() => {
                           void apiOpenHtml(`/hr/bonus-runs/${r.id}/print/`).catch((err) =>
                             setError(err instanceof Error ? err.message : "تعذّر فتح ورقة الطباعة"),
@@ -772,11 +772,11 @@ export default function BonusRunsPage() {
           return (
             <div style={{ marginTop: "0.9rem" }}>
               <h3 style={{ fontSize: "0.95rem", marginBottom: "0.5rem" }}>
-                بنود دورة «{run.title}» — {run.lines.length} موظف بإجمالي {fmtMoney(run.total_amount)}
+                بنود كشف «{run.title}» — {run.lines.length} موظف بإجمالي {fmtMoney(run.total_amount)}
               </h3>
-              {/* قيود المكافأة: دورة المكافآت لا تُقيَّد بنفسها — تُسحب في دورة
-                  مرتبات والقيد يُرحَّل معها. فاللينك يظهر بعد ترحيل تلك الدورة
-                  فقط (نفس نمط المرتبات)، وقبلها تنبيه بالدورة التي تحملها. */}
+              {/* قيود المكافأة: كشف المكافآت لا تُقيَّد بنفسها — تُسحب في كشف
+                  مرتبات والقيد يُرحَّل معها. فاللينك يظهر بعد ترحيل تلك الكشف
+                  فقط (نفس نمط المرتبات)، وقبلها تنبيه بالكشف التي تحملها. */}
               {(run.payroll_cycle_status === "posted" || run.payroll_cycle_status === "paid") && canViewJournals && (
                 <div style={{ marginBottom: "0.6rem" }}>
                   <Link
@@ -822,9 +822,9 @@ export default function BonusRunsPage() {
                     header: "الحالة",
                     render: (l) =>
                       l.included_at
-                        ? "أُدرجت في دورة مرتبات"
+                        ? "أُدرجت في كشف مرتبات"
                         : l.included_cycle
-                          ? "مسحوبة بانتظار اعتماد الدورة"
+                          ? "مسحوبة بانتظار اعتماد الكشف"
                           : "لم تُسحب بعد",
                   },
                   ...(run.status === "draft" && (canEdit || canDeleteLine)
@@ -853,7 +853,7 @@ export default function BonusRunsPage() {
                               )}{" "}
                               {canDeleteLine && (
                                 <Button variant="outline-danger" size="sm" type="button" disabled={busy} onClick={() => {
-                                    if (!window.confirm(`حذف بند ${l.employee_name} من دورة «${run.title}»؟`)) return;
+                                    if (!window.confirm(`حذف بند ${l.employee_name} من كشف «${run.title}»؟`)) return;
                                     void performRun(() => apiDelete(`/hr/bonus-lines/${l.id}/`));
                                   }}
                                 >
@@ -914,7 +914,7 @@ export default function BonusRunsPage() {
         </>
       )}
       {historyDoc && (
-        <Card title={`سجل دورة المكافآت رقم ${historyDoc.number ?? historyDoc.id}`}>
+        <Card title={`سجل كشف المكافآت رقم ${historyDoc.number ?? historyDoc.id}`}>
           <DocumentHistoryPanel endpoint={`/hr/bonus-runs/${historyDoc.id}/history/`} />
           <div className="form-actions">
             <Button variant="outline-secondary" type="button" onClick={() => setHistoryDoc(null)}>

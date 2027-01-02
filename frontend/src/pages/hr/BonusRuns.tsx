@@ -357,6 +357,24 @@ export default function BonusRunsPage() {
                     <Button variant="outline-secondary" size="sm" type="button" onClick={() => setSelected([])}>
                       إلغاء الكل
                     </Button>
+                    {activeTab === "excluded" && (
+                      <Button
+                        variant="outline-secondary"
+                        size="sm"
+                        type="button"
+                        onClick={() =>
+                          setSelected((ids) => {
+                            const next = [...ids];
+                            rows.forEach((emp) => {
+                              if (!next.includes(emp.id)) next.push(emp.id);
+                            });
+                            return next;
+                          })
+                        }
+                      >
+                        إضافة الكل
+                      </Button>
+                    )}
                   </div>
                   <DataTable
                     columns={[
@@ -372,6 +390,33 @@ export default function BonusRunsPage() {
                             onChange={() => toggle(emp.id)}
                           />
                         ),
+                      },
+                      {
+                        // أزرار صريحة بالاسم بدل الاعتماد على العلامة وحدها
+                        // (قرار أحمد ٢ يناير): كل صف له زرار يقول هو بيعمل إيه.
+                        key: "move",
+                        header: "النقل",
+                        className: "nowrap",
+                        render: (emp: Employee) =>
+                          activeTab === "eligible" ? (
+                            <Button
+                              variant="outline-secondary"
+                              size="sm"
+                              type="button"
+                              onClick={() => setSelected((ids) => ids.filter((x) => x !== emp.id))}
+                            >
+                              شيله من المستحقين
+                            </Button>
+                          ) : (
+                            <Button
+                              variant="outline-secondary"
+                              size="sm"
+                              type="button"
+                              onClick={() => setSelected((ids) => (ids.includes(emp.id) ? ids : [...ids, emp.id]))}
+                            >
+                              نقله للمستحقين
+                            </Button>
+                          ),
                       },
                       {
                         key: "name",
@@ -464,13 +509,20 @@ export default function BonusRunsPage() {
         {runs.loading ? <Loading /> : runs.error ? <ErrorBox message={runs.error} /> : (
           <DataTable
             columns={[
-              { key: "c1", header: "العنوان", render: (r) => r.title },
-              { key: "c2", header: "العنصر", render: (r) => r.component_name },
               {
-                key: "c3",
-                header: "النطاق",
-                render: (r) => SCOPE[r.scope] ?? r.scope,
+                key: "c1",
+                header: "الدورة",
+                text: true,
+                // النطاق كان عمودًا كاملًا وكان بيوسّع الجدول بره الشاشة؛ بقى
+                // سطرًا ثانويًا تحت اسم الدورة — نفس المعلومة بلا عمود زيادة.
+                render: (r) => (
+                  <>
+                    <div>{r.title}</div>
+                    <div className="muted small">{SCOPE[r.scope] ?? r.scope}</div>
+                  </>
+                ),
               },
+              { key: "c2", header: "العنصر", render: (r) => r.component_name },
               {
                 key: "c4",
                 header: "الإجمالي",
@@ -508,15 +560,13 @@ export default function BonusRunsPage() {
                         }}>طباعة</Button>{" "}
                       <Button variant="primary" size="sm" type="button" onClick={() => setSelectedRun(selectedRun === r.id ? null : r.id)}>
                         {selectedRun === r.id ? "إخفاء" : "التفاصيل"}
+                      </Button>{" "}
+                      <Button variant="outline-secondary" size="sm" type="button" onClick={() => setHistoryDoc(historyDoc?.id === r.id ? null : r)}>
+                        سجل
                       </Button>
                     </>
                   )}</>
                 ),
-              },
-              {
-                key: "c7",
-                header: "سجل",
-                render: (r) => <button type="button" className="btn btn-sm btn-outline-secondary" onClick={() => setHistoryDoc(historyDoc?.id === r.id ? null : r)}>سجل</button>,
               },
             ]}
             rows={runs.data ?? []}

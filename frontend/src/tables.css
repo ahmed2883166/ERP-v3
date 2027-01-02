@@ -2412,3 +2412,40 @@ table.table,
   .table.table-invoices-fixed col.col-status { width: 11.5%; }
   .table.table-invoices-fixed col.col-actions { width: 11.5%; }
 }
+
+/* ---------- عرض الأعمدة: بعرض المحتوى، والجدول جوه الشاشة ----------
+   قرار أحمد ٢ يناير: «كل عمود بعرض محتواه، والأرقام بعرض أرقامها، وعمود
+   الإجراءات بعرض أزراره، والجدول كله جوه عرض الشاشة بلا تمرير أفقي».
+   قبل كده كان العمود الرقمي أو عمود الإجراءات بياخد مساحة موزّعة بالتساوي
+   (table-layout الافتراضي مع نصوص طويلة)، فيطلع بره حدود الصفحة.
+   `width: 1%` + `nowrap` = «خُد أقل عرض يكفي محتواك» في جدول auto layout،
+   والباقي يتوزّع على أعمدة النصوص. */
+.table-wrap > .table {
+  table-layout: auto;
+  width: 100%;
+  max-width: 100%;
+}
+.table-wrap > .table > thead > tr > th,
+.table-wrap > .table > tbody > tr > td {
+  min-width: 0;
+  max-width: none;
+}
+.table-wrap > .table td.num,
+.table-wrap > .table th.num,
+.table-wrap > .table td.money,
+.table-wrap > .table th.money,
+.table-wrap > .table td.qty,
+.table-wrap > .table th.qty {
+  width: 1%;
+  white-space: nowrap;
+}
+/* آخر عمود = الإجراءات في كل جداول البرنامج: بعرض أزراره فقط. */
+.table-wrap > .table > thead > tr > th:last-child,
+.table-wrap > .table > tbody > tr > td:last-child {
+  width: 1%;
+  white-space: nowrap;
+}
+.table-wrap > .table input[type="number"] {
+  width: 6.5rem;
+  min-width: 0;
+}

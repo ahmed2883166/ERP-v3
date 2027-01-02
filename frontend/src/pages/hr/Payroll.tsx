@@ -4,7 +4,7 @@
 // الصرف (ملخص المبالغ · ترحيل · عكس ترحيل · عكس صرف · عرض القيد هنا · الصرف
 // الجزئي بالمبلغ والتاريخ والمتبقي).
 // كل حاجة كانت في الشاشة قبل التابات موجودة زي ما هي — الترتيب بس اتقسّم.
-import { useState, type FormEvent } from "react";
+import { useMemo, useState, type FormEvent } from "react";
 import { Link, useMatch, useNavigate } from "react-router-dom";
 import {
   apiGet,
@@ -14,6 +14,8 @@ import {
   hrApi,
   type PayrollCycle,
   type PayrollPreview,
+  type Employee,
+  type PayrollResult,
   type PayrollRuleSet,
   type TreasuryAccount,
 } from "../../api";
@@ -37,6 +39,13 @@ import { EmptyState } from "../../components/EmptyState";
 import { RowActions } from "../../components/RowActions";
 import { labelOfStatus } from "../../labels";
 import { JournalEntryCard } from "../../components/JournalEntryCard";
+import {
+  EMPLOYEE_NAME_WIDTH,
+  employeeMap,
+  hireDateOf,
+  serialMap,
+  sortByHireDate,
+} from "./employeeTable";
 
 /** الحالات اللي ينفع ترجع لمسودة: كل ما بعد الاحتساب وقبل الصرف. */
 const REVERTIBLE = new Set(["calculated", "review", "approved", "posted", "paid"]);
@@ -85,6 +94,17 @@ export default function PayrollPage() {
   const canViewJournals = hasPerm("accounting:view");
   const canDelete = hasPerm("hr:delete") && companyWide;
   const companyId = companyIdOf(user);
+  // تاريخ التعيين وعمود المسلسل (طلب أحمد ٧:٢٢ م): جداول المرتبات تعرض
+  // الموظف بالاسم وحده، بمسلسل، وتاريخ التعيين، ومرتّبة بالأقدم أولًا.
+  const employees = useLoad<Employee[]>(
+    () => apiGet(`/hr/employees/?company=${companyId}`),
+    [companyId],
+  );
+  const employeesById = useMemo(
+    () => employeeMap(employees.data ?? undefined),
+    [employees.data],
+  );
+  const hireDateFor = (employeeId?: number) => hireDateOf(employeesById.get(Number(employeeId)));
   // شاشتان: القائمة ومسار الإنشاء.
   const isNew = Boolean(useMatch("/hr/payroll/new"));
   const navigate = useNavigate();
@@ -238,7 +258,6 @@ export default function PayrollPage() {
   };
 
   const cycle = detail.data ?? null;
-
   // بنود الدورة مسطّحة: كل سطر بموظفه، وإجمالي لكل بند على حدة —
   // تاب «البنود» بيقرأ من الاتنين دول، وتاب «الصرف» من إجماليات النتائج.
   type ResultLine = {
@@ -262,6 +281,27 @@ export default function PayrollPage() {
     lines?: ResultLine[];
   };
   const resultRows = ((cycle?.results ?? []) as unknown) as ResultRow[];
+  const sortedPreviewRows = useMemo(
+    () => sortByHireDate(preview?.employees ?? [], (row) => hireDateFor(row.employee)),
+    [preview, employeesById],
+  );
+  const sortedResultRows = useMemo(
+    () =>
+      sortByHireDate(
+        ((cycle?.results ?? []) as PayrollResult[]),
+        (row) => hireDateFor(row.employee),
+      ),
+    [cycle, employeesById],
+  );
+  const previewSerials = useMemo(
+    () => serialMap(sortedPreviewRows, (row) => row.employee),
+    [sortedPreviewRows],
+  );
+  const resultSerials = useMemo(
+    () => serialMap(sortedResultRows, (row) => row.id),
+    [sortedResultRows],
+  );
+
   const allLines = resultRows.flatMap((row) =>
     (row.lines ?? []).map((line) => ({
       ...line,
@@ -548,17 +588,21 @@ export default function PayrollPage() {
                   </div>
                   <DataTable
                     columns={[
-                      { key: "c1", header: "الموظف", text: true, width: "13rem", render: (row) => <>{row.code} — {row.name}</> },
+                      { key: "c0", header: "#", width: "2.5rem", render: (row) => previewSerials.get(row.employee) ?? "" },
+                      { key: "c1", header: "الموظف", text: true, width: EMPLOYEE_NAME_WIDTH, render: (row) => row.name },
+                      { key: "c1b", header: "تاريخ التعيين", render: (row) => (hireDateFor(row.employee) ? fmtDateDMY(hireDateFor(row.employee)) : "—") },
                       { key: "c2", header: "الأساسي", numeric: true, render: (row) => fmtMoney(row.basic_salary) },
                       { key: "c3", header: "الاستحقاقات", numeric: true, render: (row) => fmtMoney(row.earnings) },
                       { key: "c4", header: "الاستقطاعات", numeric: true, render: (row) => fmtMoney(row.deductions) },
                       { key: "c5", header: "الصافي", numeric: true, render: (row) => fmtMoney(row.net_pay) },
                       { key: "c6", header: "تكلفة الشركة", numeric: true, render: (row) => fmtMoney(row.company_cost) },
                     ]}
-                    rows={preview.employees}
+                    rows={sortedPreviewRows}
                     rowKey={(row) => row.employee}
                     footer={[
-                      `الإجمالي (${preview.employees.length} موظف)`,
+                      `الإجمالي (${sortedPreviewRows.length} موظف)`,
+                      "",
+                      "",
                       fmtMoney(preview.totals.basic_salary),
                       fmtMoney(preview.totals.earnings),
                       fmtMoney(preview.totals.deductions),
@@ -576,17 +620,20 @@ export default function PayrollPage() {
               ) : (
                 <DataTable
                   columns={[
+                    { key: "c0", header: "#", width: "2.5rem", render: (r) => resultSerials.get(r.id) ?? "" },
                     {
                       key: "c1",
                       header: "الموظف",
                       text: true,
+                      width: EMPLOYEE_NAME_WIDTH,
                       render: (r) => (
                         <>
-                          {r.employee_code} — {r.employee_name}
+                          {r.employee_name}
                           {r.pack_note ? <div className="muted small">{r.pack_note}</div> : null}
                         </>
                       ),
                     },
+                    { key: "c1b", header: "تاريخ التعيين", render: (r) => (hireDateFor(r.employee) ? fmtDateDMY(hireDateFor(r.employee)) : "—") },
                     { key: "c2", header: "الأساسي", numeric: true, render: (r) => fmtMoney(r.basic_salary_snapshot) },
                     { key: "c3", header: "الاستحقاقات", numeric: true, render: (r) => fmtMoney(r.earnings_total) },
                     { key: "c4", header: "الاستقطاعات", numeric: true, render: (r) => fmtMoney(r.employee_deductions_total) },
@@ -605,7 +652,7 @@ export default function PayrollPage() {
                       ),
                     },
                   ]}
-                  rows={cycle.results ?? []}
+                  rows={sortedResultRows}
                   rowKey={(r) => r.id}
                   renderDetailRow={(r) =>
                     expanded[r.id] ? (

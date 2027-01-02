@@ -4115,6 +4115,40 @@ def seed_default_components(company):
             ),
         ]
     )
+    # بنود قياسية جاهزة لكل شركة جديدة (طلب أحمد ٨:١١ م): تعريف بنود فقط —
+    # بلا مبالغ وبلا إسناد تلقائي للموظفين. المستخدم يعدّلها أو يحذفها من
+    # شاشة بنود المرتب، والكشوف (الإضافي/العلاوة/بدل العطات) تُبنى عليها.
+    specs.extend(
+        [
+            (
+                "OT",
+                "إضافي / ساعات إضافية",
+                PayrollComponent.Kind.EARNING,
+                PayrollComponent.Method.PER_HOUR,
+                accounts["payable"],
+                accounts["expense"],
+            ),
+            (
+                "ALLOW",
+                "علاوة",
+                PayrollComponent.Kind.EARNING,
+                PayrollComponent.Method.PERCENT_BASIC,
+                accounts["payable"],
+                accounts["expense"],
+            ),
+            (
+                "HOLIDAY",
+                "بدل عطلات",
+                PayrollComponent.Kind.EARNING,
+                PayrollComponent.Method.PER_DAY,
+                accounts["payable"],
+                accounts["expense"],
+            ),
+        ]
+    )
+    # البنود القياسية التلاتة (إضافي/علاوة/بدل عطلات) تُصرف في كشوف مستقلة،
+    # مش مع المرتب — قرار أحمد ٨:١١ م.
+    separate_codes = {"OT", "ALLOW", "HOLIDAY"}
     for code, name, kind, method, payable, expense in specs:
         component, was_created = PayrollComponent.objects.get_or_create(
             company=company,
@@ -4124,6 +4158,7 @@ def seed_default_components(company):
                 "kind": kind,
                 "method": method,
                 "default_value": Decimal("0"),
+                "payout_mode": "separate" if code in separate_codes else "payroll",
                 "payable_account": payable,
                 "expense_account": expense,
             },

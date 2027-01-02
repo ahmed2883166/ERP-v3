@@ -32,6 +32,7 @@ import { Card, ErrorBox, Loading, PageHeader, useLoad, CreateLink,
   DataTable,
 } from "../../components/ui";
 import { DocumentHistoryPanel } from "../../components/DocumentHistory";
+import { DocumentTable } from "../../components/DocumentTable";
 import { Button } from "../../components/Button";
 import { labelOfStatus } from "../../labels";
 import { DateInput } from "../../components/DateInput";
@@ -135,7 +136,9 @@ export default function BonusRunsPage() {
   // أكثر من موظف في عملية واحدة (طلب أحمد ٦:٣٨ م): المبلغ والتاريخ والسبب
   // مرة واحدة، وكل موظف يتسجل له مستند مستقل في السجل.
   const [singleEmployee, setSingleEmployee] = useState("");
-  const [singleEmployees, setSingleEmployees] = useState<number[]>([]);
+  // سطور زي بنود الفاتورة (طلب أحمد ٧:١١ م): كل سطر فيه خانة بحث بالموظف،
+  // والمبلغ مشترك فوق، و✕ يحذف السطر.
+  const [singleRows, setSingleRows] = useState<string[]>([""]);
   // فلتر جدول الموظفين المضافين: بيفلتر المعروض بس، ومبيمسحش اللي اتضاف.
   const [singleFilter, setSingleFilter] = useState("");
   const [singleAmount, setSingleAmount] = useState("");
@@ -157,7 +160,8 @@ export default function BonusRunsPage() {
   const submitSingleBonus = (e: FormEvent) => {
     e.preventDefault();
     setSingleSaved(null);
-    if (singleEmployees.length === 0) {
+    const picked = Array.from(new Set(singleRows.filter((row) => row !== "")));
+    if (picked.length === 0) {
       setError("اختر موظفًا واحدًا على الأقل.");
       return;
     }
@@ -166,7 +170,8 @@ export default function BonusRunsPage() {
       // والطباعة لكل واحد تطلع صح (طلب أحمد ٦:٣٨ م).
       let saved = 0;
       const failed: string[] = [];
-      for (const id of singleEmployees) {
+      for (const value of picked) {
+        const id = Number(value);
         try {
           await apiPost("/hr/employee-bonuses/", {
             employee: id,
@@ -186,7 +191,7 @@ export default function BonusRunsPage() {
           : `اتسجل ${saved} وفشل ${failed.length}: ${failed.join(" · ")}`,
       );
       if (failed.length === 0) {
-        setSingleEmployees([]);
+        setSingleRows([""]);
         setSingleFilter("");
         setSingleAmount("");
         setSingleReason("");
@@ -530,8 +535,11 @@ export default function BonusRunsPage() {
                   setSingleEmployee("");
                   return;
                 }
-                const id = Number(next);
-                setSingleEmployees((ids) => (ids.includes(id) ? ids : [...ids, id]));
+                // الاختيار من فوق يضيف سطرًا جديدًا — نفس منطق «+ إضافة سطر».
+                setSingleRows((rows) => {
+                  const cleaned = rows.filter((row) => row !== "");
+                  return cleaned.includes(next) ? [...cleaned] : [...cleaned, next];
+                });
                 setSingleEmployee("");
               }}
               placeholder="اكتب اسم الموظف أو كوده"
@@ -544,20 +552,33 @@ export default function BonusRunsPage() {
                   code: emp.code,
                 }))}
             />
-            {singleEmployees.length > 0 && (() => {
-              // جدول سطور بدل الشرائح (طلب أحمد ٦:٤٠ م): نفس ستايل جدول
-              // دورات المكافآت، بارتفاع ثابت وسكرول داخلي عشان ١٠٠ اسم ما
-              // يطولوش الشاشة. الفلتر بيفلتر المعروض بس ومبيمسحش المضاف.
-              const added = singleEmployees.map((id) => {
-                const emp = (employees.data ?? []).find((item) => item.id === id);
-                return { id, code: emp?.code ?? "", name: emp?.full_name_ar ?? String(id) };
-              });
+            {(() => {
+              // سطور الموظفين بنفس نظام بنود الفاتورة: عمود الموظف فيه خانة
+              // بحث، وعمود المبلغ، وعمود حذف ✕. الجدول بارتفاع ثابت وسكرول
+              // داخلي عشان ١٠٠ اسم ما يطولوش الشاشة.
               const q = singleFilter.trim().toLocaleLowerCase("ar");
-              const shown = q
-                ? added.filter((row) =>
+              const labelled = singleRows.map((value, index) => {
+                const emp = (employees.data ?? []).find((item) => String(item.id) === value);
+                return {
+                  value,
+                  index,
+                  code: emp?.code ?? "",
+                  name: emp?.full_name_ar ?? "",
+                };
+              });
+              const visible = q
+                ? labelled.filter((row) =>
                     `${row.code} ${row.name}`.toLocaleLowerCase("ar").includes(q),
                   )
-                : added;
+                : labelled;
+              const filled = singleRows.filter((row) => row !== "").length;
+              const updateRow = (index: number, value: string) =>
+                setSingleRows((rows) => {
+                  if (rows.includes(value) && value !== "") return rows;
+                  const next = [...rows];
+                  next[index] = value;
+                  return next;
+                });
               return (
                 <div className="field" style={{ gridColumn: "1 / -1" }}>
                   <div
@@ -569,10 +590,10 @@ export default function BonusRunsPage() {
                       marginBottom: "0.4rem",
                     }}
                   >
-                    <strong style={{ fontSize: "0.9rem" }}>الموظفون المضافون: {added.length}</strong>
+                    <strong style={{ fontSize: "0.9rem" }}>الموظفون المضافون: {filled}</strong>
                     {q ? (
                       <span className="muted small">
-                        — ظاهر {shown.length} من {added.length}
+                        — ظاهر {visible.filter((row) => row.value !== "").length} من {filled}
                       </span>
                     ) : null}
                     <input
@@ -586,53 +607,80 @@ export default function BonusRunsPage() {
                       variant="outline-secondary"
                       size="sm"
                       type="button"
+                      onClick={() => setSingleRows((rows) => [...rows, ""])}
+                    >
+                      + إضافة موظف
+                    </Button>
+                    <Button
+                      variant="outline-secondary"
+                      size="sm"
+                      type="button"
                       onClick={() => {
-                        setSingleEmployees([]);
+                        setSingleRows([""]);
                         setSingleFilter("");
                       }}
                     >
                       تفريغ الكل
                     </Button>
                   </div>
-                  <div className="table-wrap" style={{ maxHeight: "15rem", overflowY: "auto" }}>
-                    <table className="table">
-                      <thead>
+                  <div style={{ maxHeight: "15rem", overflowY: "auto" }}>
+                    <DocumentTable
+                      label="الموظفون في المكافأة"
+                      className="bonus-employees-table"
+                      columns={[
+                        { key: "employee", label: "الموظف" },
+                        { key: "amount", label: "المبلغ" },
+                        { key: "action", label: "حذف" },
+                      ]}
+                    >
+                      {visible.length === 0 ? (
                         <tr>
-                          <th style={{ position: "static" }}>الموظف</th>
-                          <th style={{ width: "7rem", position: "static" }}>المبلغ</th>
-                          <th style={{ width: "5rem", position: "static" }}>حذف</th>
+                          <td colSpan={3} className="muted">
+                            لا أسماء مطابقة للفلتر.
+                          </td>
                         </tr>
-                      </thead>
-                      <tbody>
-                        {shown.length === 0 ? (
-                          <tr>
-                            <td colSpan={3} className="muted">
-                              لا أسماء مطابقة للفلتر.
+                      ) : (
+                        visible.map((row) => (
+                          <tr key={row.index}>
+                            <td>
+                              <SearchSelect
+                                bare
+                                ariaLabel={`الموظف في السطر ${row.index + 1}`}
+                                value={row.value}
+                                onChange={(next) => updateRow(row.index, next)}
+                                placeholder="اكتب اسم الموظف أو كوده"
+                                emptyLabel="— اختر الموظف —"
+                                options={(employees.data ?? [])
+                                  .filter((emp) => emp.status === "active")
+                                  .map((emp) => ({
+                                    value: String(emp.id),
+                                    label: emp.full_name_ar,
+                                    code: emp.code,
+                                  }))}
+                              />
+                            </td>
+                            <td className="num">{fmtMoney(singleAmount || 0)}</td>
+                            <td>
+                              <Button
+                                variant="outline-danger"
+                                size="sm"
+                                type="button"
+                                aria-label={`حذف السطر ${row.index + 1}`}
+                                disabled={singleRows.length === 1 && row.value === ""}
+                                onClick={() =>
+                                  setSingleRows((rows) => {
+                                    const next = rows.filter((_, i) => i !== row.index);
+                                    return next.length === 0 ? [""] : next;
+                                  })
+                                }
+                              >
+                                ✕
+                              </Button>
                             </td>
                           </tr>
-                        ) : (
-                          shown.map((row) => (
-                            <tr key={row.id}>
-                              <td>{row.code ? `${row.code} — ${row.name}` : row.name}</td>
-                              <td className="num">{fmtMoney(singleAmount || 0)}</td>
-                              <td>
-                                <Button
-                                  variant="outline-danger"
-                                  size="sm"
-                                  type="button"
-                                  aria-label={`حذف ${row.name}`}
-                                  onClick={() =>
-                                    setSingleEmployees((ids) => ids.filter((item) => item !== row.id))
-                                  }
-                                >
-                                  ✕
-                                </Button>
-                              </td>
-                            </tr>
-                          ))
-                        )}
-                      </tbody>
-                    </table>
+                        ))
+                      )}
+                    </DocumentTable>
                   </div>
                 </div>
               );

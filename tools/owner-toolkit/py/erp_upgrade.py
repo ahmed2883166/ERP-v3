@@ -79,6 +79,11 @@ PRESERVED_DIRS = {
 }
 # امتدادات مولَّدة: لا معنى لنسخها في لقطة ولا في تحديث.
 SKIP_SUFFIXES = {".pyc", ".pyo", ".log", ".tmp", ".swp"}
+# الأداة الشغالة ما تلمسش نفسها: التحديث كان بينسخ tools/owner-toolkit فوق
+# نفسه وهو شغال من جواه، فأول ملف مشغول (WinError 32) يوقف التحديث، والأخطر
+# إن ملف المساعد erp_upgrade.py نفسه كان ممكن يتشال/يتبدّل فيصير الرجوع
+# مستحيلًا. الأداة تُستثنى صراحةً من النسخ والحذف والاسترجاع.
+TOOLKIT_PREFIX = ("tools", "owner-toolkit")
 
 VERSION_META = "upgrade.json"
 # سجل التحديث الجاري (بند ١٠٢): انقطاع في منتصف نسخ الملفات كان يترك
@@ -411,6 +416,8 @@ def _preserved(relative: Path) -> bool:
     parts = relative.parts
     if not parts:
         return False
+    if tuple(parts[:2]) == TOOLKIT_PREFIX:
+        return True
     if any(part in PRESERVED_DIRS for part in parts[:-1]):
         return True
     # أي مجلد بيانات عميل في المسار: backend/media، backend/backups، system/license ...
@@ -628,46 +635,69 @@ def snapshot(install: Path, versions: Path, *, keep: int = 3, label: str = "", p
     while target.exists():
         target = versions / f"{stamp}-{suffix}"
         suffix += 1
-    copied = 0
-    for relative in iter_files(install, include_preserved=False):
-        _copy_file(install / relative, target / "install" / relative)
-        copied += 1
-    # بيانات الهوية والإعداد الصغيرة: تُنسخ صريحًا (لا المرفقات ولا النسخ).
-    # المكان من الشكل نفسه: `.env` في الجذر للمصدر، و`system/.env` للحزمة.
-    env_file = env_path(install)
-    secret_files: list[str] = []
-    for secret in (env_file, env_file.parent / ".env.local"):
-        if secret.is_file():
-            dest = target / "install" / secret.relative_to(install)
-            _copy_file(secret, dest)
+    # اللقطة تُبنى في مجلد ".partial" وتتنقل باسمها النهائي بعد نجاحها فقط.
+    # السبب (٢ يناير): لقطة انقطعت في النص بسبب ملف مشغول فضل مجلدها موجودًا
+    # بلا محتوى كامل، فالرجوع قال «لقطة الإصدار غير صالحة» بعد ما التحديث فشل —
+    # أي إن اللقطة الوحيدة المتاحة كانت ناقصة بالظبط وقت الحاجة لها.
+    partial = target.with_name(target.name + ".partial")
+    if partial.exists():
+        shutil.rmtree(partial, ignore_errors=True)
+    try:
+        copied = 0
+        for relative in iter_files(install, include_preserved=False):
+            _copy_file(install / relative, partial / "install" / relative)
             copied += 1
-            secret_files.append(str(secret.relative_to(install)))
-            # أسرار صريحة في اللقطة حتى يشفّرها المستدعي: صلاحيات ضيقة
-            # فورًا، وذكرها في البيان حتى لا تُنسى (.env.local كان يُنسخ
-            # صريحًا بلا أي أثر يدل عليه).
-            try:
-                os.chmod(dest, 0o600)
-            except OSError:
-                pass
-    license_dir = install / ("system/license" if shape == "client" else "license")
-    if license_dir.is_dir():
-        for path in sorted(license_dir.iterdir()):
-            if path.is_file():
-                _copy_file(path, target / "install" / license_dir.relative_to(install) / path.name)
+        # بيانات الهوية والإعداد الصغيرة: تُنسخ صريحًا (لا المرفقات ولا النسخ).
+        # المكان من الشكل نفسه: `.env` في الجذر للمصدر، و`system/.env` للحزمة.
+        env_file = env_path(install)
+        secret_files: list[str] = []
+        for secret in (env_file, env_file.parent / ".env.local"):
+            if secret.is_file():
+                dest = partial / "install" / secret.relative_to(install)
+                _copy_file(secret, dest)
                 copied += 1
-    meta = {
-        "created_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
-        "shape": shape,
-        "label": label,
-        "version": _read_version(install),
-        "install": str(install),
-        "files": copied,
-        "secret_files": secret_files,
-        "env_sha256": env_sha256(install),
-        "license": _license_files(install),
-    }
-    target.mkdir(parents=True, exist_ok=True)
-    (target / VERSION_META).write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+                secret_files.append(str(secret.relative_to(install)))
+                # أسرار صريحة في اللقطة حتى يشفّرها المستدعي: صلاحيات ضيقة
+                # فورًا، وذكرها في البيان حتى لا تُنسى (.env.local كان يُنسخ
+                # صريحًا بلا أي أثر يدل عليه).
+                try:
+                    os.chmod(dest, 0o600)
+                except OSError:
+                    pass
+        license_dir = install / ("system/license" if shape == "client" else "license")
+        if license_dir.is_dir():
+            for path in sorted(license_dir.iterdir()):
+                if path.is_file():
+                    _copy_file(path, partial / "install" / license_dir.relative_to(install) / path.name)
+                    copied += 1
+        meta = {
+            "created_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
+            "shape": shape,
+            "label": label,
+            "version": _read_version(install),
+            "install": str(install),
+            "files": copied,
+            "secret_files": secret_files,
+            "env_sha256": env_sha256(install),
+            "license": _license_files(install),
+        }
+    except BaseException:
+        # لقطة فاشلة تُمسح فورًا: مجلد ".partial" ما يفضلش أثر يدّعي
+        # وجود لقطة صالحة (وده اللي خلّى الرجوع يقول «لقطة غير صالحة»).
+        shutil.rmtree(partial, ignore_errors=True)
+        raise
+    # الحارس الأخير: لقطة بلا مجلد install أو بلا علامة الشكل = ناقصة، تُرفض
+    # هنا بدل ما تُعتمد وتفشل وقت الرجوع.
+    marker = partial / "install" / SOURCE_MARKER if shape == "source" else partial / "install" / CLIENT_MARKER
+    if not marker.is_file():
+        shutil.rmtree(partial, ignore_errors=True)
+        raise UpgradeError(
+            "لم تكتمل لقطة الإصدار (ناقص ملفات الكود) — لم تُعتمد. "
+            "أغلق البرنامج والملفات المفتوحة وأعد المحاولة."
+        )
+    partial.mkdir(parents=True, exist_ok=True)
+    (partial / VERSION_META).write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(partial, target)
     # اللقطة الجديدة محمية، وكذلك أي إصدار جارٍ الرجوع إليه: التدوير لا يمسح
     # اللقطة التي نرجّع بها في منتصف عملية الرجوع.
     pruned = prune(versions, keep=keep, protect=(target.name, *protect))
@@ -681,6 +711,7 @@ def apply_update(
     dry_run: bool = False,
     delete_stale: bool = False,
     snapshot_path: Path | None = None,
+    force: bool = False,
 ) -> dict:
     """نسخ كود الإصدار الجديد فوق التثبيت — من مجلد أو من أرشيف ZIP.
 
@@ -695,6 +726,7 @@ def apply_update(
             dry_run=dry_run,
             delete_stale=delete_stale,
             snapshot_path=snapshot_path,
+            force=force,
         )
     finally:
         if temp is not None:
@@ -711,6 +743,7 @@ def _apply_update(
     dry_run: bool = False,
     delete_stale: bool = False,
     snapshot_path: Path | None = None,
+    force: bool = False,
 ) -> dict:
     """نسخ كود الإصدار الجديد فوق التثبيت، مع الحفاظ على بيانات العميل.
 
@@ -727,6 +760,21 @@ def _apply_update(
         )
     _guard_paths(install, source, other_role="الحزمة الجديدة")
     pending = _interrupted(install)
+    if pending is not None and force and not dry_run:
+        # إعادة تحديث كاملة بعد فشل نصّي: النسخ ذري لكل ملف، وإعادة النسخ من
+        # الحزمة الصحيحة تعيد التثبيت لحالة متسقة. تُسجَّل المحاولة السابقة
+        # في السجل ثم يُفتح سجل جديد — لا نكمل فوق كود مختلط بلا أثر.
+        _write_journal(
+            install,
+            {
+                "state": "superseded",
+                "started_at": pending.get("started_at", ""),
+                "source": pending.get("source", ""),
+                "snapshot": pending.get("snapshot", ""),
+                "superseded_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
+            },
+        )
+        pending = None
     if pending is not None and not dry_run:
         raise UpgradeError(
             "تحديث سابق انقطع في منتصف نسخ الملفات، والتثبيت الآن بكود مختلط. "
@@ -750,15 +798,33 @@ def _apply_update(
                 "env_sha256_before": before,
             },
         )
+    locked: list[str] = []
     for relative in iter_files(source, include_preserved=False):
         target = install / relative
         origin = source / relative
         planned.append(str(relative))
-        if target.is_file() and target.stat().st_size == origin.stat().st_size and _sha256(target) == _sha256(origin):
+        if (
+            not force
+            and target.is_file()
+            and target.stat().st_size == origin.stat().st_size
+            and _sha256(target) == _sha256(origin)
+        ):
             unchanged += 1
             continue
         if not dry_run:
-            _copy_file(source / relative, target)
+            try:
+                _copy_file(source / relative, target)
+            except OSError as exc:
+                # ملف مشغول: مسارات الأداة تُتخطى بتحذير (الأداة شغالة من جواها)،
+                # وأي ملف تاني يوقف التحديث برسالة تقول الملف والسبب — لا نصف
+                # تحديث صامت.
+                if tuple(Path(relative).parts[:2]) == TOOLKIT_PREFIX:
+                    locked.append(str(relative))
+                    continue
+                raise UpgradeError(
+                    f"الملف {relative} مشغول بعملية أخرى ({exc}). "
+                    "أوقف البرنامج من تبويب «الحالة والتشغيل» وأعد المحاولة."
+                ) from exc
         copied += 1
     stale = sorted(
         str(relative) for relative in iter_files(install, include_preserved=False) if not (source / relative).is_file()
@@ -814,6 +880,10 @@ def _apply_update(
         "env_sha256": after,
         "dry_run": dry_run,
         "planned_files": len(planned),
+        # مسارات الأداة اللي اتخطّت لأنها مشغولة (لو حصل): التحديث بيكمل
+        # والأداة تتحدّث لاحقًا يدويًا من الحزمة.
+        "locked_skipped": locked,
+        "toolkit_untouched": True,
     }
 
 
@@ -828,7 +898,15 @@ def restore(install: Path, version: Path, *, dry_run: bool = False, delete_extra
     assert_install(install, role="التثبيت")
     tree = version / "install"
     if not tree.is_dir():
-        raise UpgradeError(f"لقطة الإصدار غير صالحة (لا مجلد install): {version}")
+        raise UpgradeError(
+            f"لقطة الإصدار ناقصة (لا مجلد install): {version} — "
+            "غالبًا انقطعت أثناء إنشائها. استخدم نسخة قاعدة البيانات من مجلد النسخ الاحتياطي بدلًا منها."
+        )
+    if not ((tree / SOURCE_MARKER).is_file() or (tree / CLIENT_MARKER).is_file()):
+        raise UpgradeError(
+            f"لقطة الإصدار ناقصة (ملفات الكود غير مكتملة): {version} — "
+            "لا تصلح للرجوع؛ استخدم نسخة قاعدة البيانات من مجلد النسخ الاحتياطي."
+        )
     meta = {}
     meta_path = version / VERSION_META
     if meta_path.is_file():
@@ -974,6 +1052,7 @@ def main(argv: list[str]) -> int:
     p.add_argument("--protect", action="append", default=[], help="اسم لقطة لا تُحذف في التدوير (قابلة للتكرار).")
 
     p = sub.add_parser("apply")
+    p.add_argument("--force", action="store_true", help="إعادة تحديث كاملة حتى لو فيه محاولة منقطعة")
     p.add_argument("--install", required=True)
     p.add_argument("--source", required=True)
     p.add_argument("--dry-run", action="store_true")
@@ -1032,6 +1111,7 @@ def main(argv: list[str]) -> int:
                 dry_run=args.dry_run,
                 delete_stale=args.delete_stale,
                 snapshot_path=_resolved(Path(args.snapshot)) if args.snapshot else None,
+                force=getattr(args, "force", False),
             )
         elif args.command == "recover":
             payload = recover(

@@ -60,7 +60,37 @@ function Set-ErpVersionKeep {
 }
 
 function Get-ErpUpgradeScript {
-    return (Join-Path (Split-Path -Parent $PSScriptRoot) "py\erp_upgrade.py")
+    <#
+      مساعد التحديث من مسار ثابت **خارج** مجلد البرنامج: %ProgramData%\Admrail\Helper.
+      السبب: الأداة شغالة من جوه التثبيت اللي بتتحدّث. لما المساعد كان يُقرأ من
+      tools\owner-toolkit\py، أي فشل في نص التحديث كان ممكن يخلّي المساعد نفسه
+      ناقصًا فيصير الرجوع مستحيلًا («مساعد التحديث مفقود»). نسخة ثابتة بره
+      التثبيت تعني أن الرجوع يعمل حتى لو ملفات الأداة اتشالت.
+    #>
+    $source = Join-Path (Split-Path -Parent $PSScriptRoot) "py\erp_upgrade.py"
+    $base = $env:ProgramData
+    if ([string]::IsNullOrWhiteSpace($base)) { $base = $env:LOCALAPPDATA }
+    if ([string]::IsNullOrWhiteSpace($base)) { return $source }
+    $stableDir = Join-Path (Join-Path $base "Admrail") "Helper"
+    $stable = Join-Path $stableDir "erp_upgrade.py"
+    try {
+        if (-not (Test-Path -LiteralPath $stableDir -PathType Container)) {
+            New-Item -ItemType Directory -Force -Path $stableDir | Out-Null
+        }
+        $needsCopy = $true
+        if ((Test-Path -LiteralPath $stable -PathType Leaf) -and (Test-Path -LiteralPath $source -PathType Leaf)) {
+            $needsCopy = ((Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash -ne
+                          (Get-FileHash -LiteralPath $stable -Algorithm SHA256).Hash)
+        }
+        if ($needsCopy -and (Test-Path -LiteralPath $source -PathType Leaf)) {
+            Copy-Item -LiteralPath $source -Destination $stable -Force
+            Write-ToolkitLog ("نسخة ثابتة من مساعد التحديث: " + $stable)
+        }
+    } catch {
+        Write-ToolkitLog ("تعذّر تحديث النسخة الثابتة من مساعد التحديث: " + $_.Exception.Message) "WARN"
+    }
+    if (Test-Path -LiteralPath $stable -PathType Leaf) { return $stable }
+    return $source
 }
 
 function Invoke-ErpUpgradeHelper {
@@ -957,7 +987,10 @@ function Update-ErpInstall {
         }
         # بند ١٠٢: اللقطة تُسجَّل في سجل التحديث، فانقطاع في منتصف النسخ
         # يُكتشف في المحاولة التالية ويُرجَع منه بدل إكمال كود مختلط.
-        $applied = Invoke-ErpUpgradeHelper -Arguments @("apply", "--install", $layout.Root, "--source", $sourceRoot, "--delete-stale", "--snapshot", [string]$snapshot.snapshot)
+        # --force: المحاولة السابقة المنقطعة ما تقفش في طريق الإعادة. النسخ ذري
+        # لكل ملف، وإعادة النسخ الكاملة من الحزمة الصحيحة هي الطريق الأسرع
+        # لإرجاع تثبيت نصّي إلى حالة متسقة (قرار ٢ يناير بعد حادثة أحمد).
+        $applied = Invoke-ErpUpgradeHelper -Arguments @("apply", "--install", $layout.Root, "--source", $sourceRoot, "--delete-stale", "--snapshot", [string]$snapshot.snapshot, "--force")
         Say ("ملفات تغيّرت: " + $applied.copied + " — بلا تغيير: " + $applied.unchanged + " — حُذف من الإصدار القديم: " + $applied.deleted_count)
         # الشجرة كلها اتكتبت من جديد: أول إقلاع بعدها بياخد وقت أطول، فالعلامة
         # بتدي Start-ErpBackend محاولة إضافية واحدة (حتى لو التشغيل اتعمل يدويًا

@@ -499,7 +499,28 @@ def income_statement(company, date_from, date_to, branch=None, product_codes=Non
     # (2025: إيراد 8,465 بدل مبيعات 8,400). يُفصل الآن بندًا مستقلًا
     # كالعجز في 5200، فيبقى رقم الإيراد مبيعاتٍ خالصة والصافي كما هو.
     stock_surplus = _stock_surplus_net(company, date_from, date_to, branch)
-    revenue = _kind_net(rows, "revenue") - stock_surplus
+    # احتياطي تصنيف الحسابات (قرار ٢ يناير): الشركات القديمة قد تحمل حساب
+    # إيراد 4xxx مصنّفًاasset/expense أو بلا نوع، فيسقط الإيراد كله من
+    # القائمة ويظهر «مجمل الربح» وحده. القاعدة: التصنيف الصحيح هو الأصل،
+    # والاحتياطي بالكود يعمل فقط للحسابات المصنّفة غلط — ويُعلَن للمستخدم.
+    classification_warnings: list[dict] = []
+    fallback_revenue_rows = [row for row in rows if row["code"].startswith("4") and row["kind"] != "revenue"]
+    fallback_revenue = ZERO
+    for row in fallback_revenue_rows:
+        amount = Decimal(row["credit"] or "0") - Decimal(row["debit"] or "0")
+        if amount == 0:
+            continue
+        fallback_revenue += amount
+        classification_warnings.append(
+            {
+                "code": row["code"],
+                "name": row["account"],
+                "kind": row["kind"],
+                "treated_as": "revenue",
+                "reason": "حساب 4xxx مصنّف على غير «إيراد» — حُسب إيرادًا بالكود.",
+            }
+        )
+    revenue = _kind_net(rows, "revenue") + fallback_revenue - stock_surplus
     # تكلفة المبيعات: الأكواد الافتراضية + أي حساب اختارته فئة منتجات
     # أو صنف (الربط على مستوى الفئة/الصنف في شاشة التصنيفات).
     # أكواد تكلفة البضاعة مرة واحدة: نفس المجموعة تُستخدم في الإجمالي
@@ -507,7 +528,37 @@ def income_statement(company, date_from, date_to, branch=None, product_codes=Non
     # استعلامًا على مسار لوحة المعلومات التي تنادي القائمة أيضًا.
     if product_codes is None:
         product_codes = _product_account_codes(company)
-    cogs_codes = COGS_CODES | product_codes["cogs"]
+    cogs_codes = set(COGS_CODES) | set(product_codes["cogs"])
+    # احتياطي تكلفة المبيعات: أكواد 5000–5099 المصنّفة «مصروف» وغير المدرجة
+    # في مجموعات أخرى. النطاق مقصود: 5100 فروق معيارية و5200 فروق مخزون
+    # و5300 خدمات مشتراة لها بنودها؛ وتوسيع النطاق لبقية 5xxx كان هيبلع
+    # المصروفات في التكلفة. في الدليل القياسي لا كود إضافي هنا (5000 مدرج
+    # أصلًا)، والاحتياطي يغطي الأكواد الفرعية مثل 5010/5020.
+    for row in rows:
+        code = row["code"]
+        if (
+            row["kind"] == "expense"
+            and code.startswith("5")
+            and code.isdigit()
+            and 5000 <= int(code) <= 5099
+            and code not in cogs_codes
+            and code not in STD_VARIANCE_CODES
+            and code not in STOCK_DIFF_CODES
+            and code != "5300"
+        ):
+            amount = Decimal(row["debit"] or "0") - Decimal(row["credit"] or "0")
+            if amount == 0:
+                continue
+            cogs_codes.add(code)
+            classification_warnings.append(
+                {
+                    "code": code,
+                    "name": row["account"],
+                    "kind": row["kind"],
+                    "treated_as": "cogs",
+                    "reason": "حساب تكلفة 5xxx غير مدرج في مجموعات التكلفة — حُسب تكلفة مبيعات.",
+                }
+            )
     cogs = _account_net(rows, cogs_codes)
     project_costs = _account_net(rows, PROJECT_COST_CODES)
     # خدمات مشتراة مباشرة (5300) تكلفة نشاط خدمي مباشرة كتكاليف المشاريع:
@@ -517,8 +568,24 @@ def income_statement(company, date_from, date_to, branch=None, product_codes=Non
     direct_activity_costs = project_costs + direct_service_costs
     std_variance = _account_net(rows, STD_VARIANCE_CODES)
     stock_diff = _account_net(rows, STOCK_DIFF_CODES)
+    # حساب 4xxx مصنّف «مصروف» دخل الإيراد بالاحتياطي، فلازم يخرج من
+    # المصروفات وإلا انحسب مرتين (إيراد ومصروف).
+    reclassified_from_expense = sum(
+        (
+            Decimal(row["debit"] or "0") - Decimal(row["credit"] or "0")
+            for row in fallback_revenue_rows
+            if row["kind"] == "expense"
+        ),
+        ZERO,
+    )
     other_expenses = (
-        _kind_net(rows, "expense") - cogs - project_costs - direct_service_costs - std_variance - stock_diff
+        _kind_net(rows, "expense")
+        - cogs
+        - project_costs
+        - direct_service_costs
+        - std_variance
+        - stock_diff
+        - reclassified_from_expense
     )
     # مجمل ربح النشاط (ق-8): إيراد النشاط وحده ناقص تكلفته المباشرة
     # (بضاعة + مشاريع + خدمات مشتراة مباشرة). الإيرادات الأخرى أسفل
@@ -678,6 +745,7 @@ def income_statement(company, date_from, date_to, branch=None, product_codes=Non
         "revenue": _money(revenue),
         "activity_revenue": _money(activity_revenue),
         "other_revenue": _money(other_revenue),
+        "classification_warnings": classification_warnings,
         "gross_profit_basis_ar": "إيرادات النشاط − تكلفة البضاعة − التكاليف المباشرة (مشاريع وخدمات مشتراة)؛ الإيرادات الأخرى أسفل المجمل",
         "cogs": _money(cogs),
         "gross_profit": _money(gross_profit),

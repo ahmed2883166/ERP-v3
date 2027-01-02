@@ -492,6 +492,29 @@ class OwnerProfile(models.Model):
         related_name="logistics_profile",
     )
     country = models.CharField("البلد", max_length=2, choices=Company.Country.choices, blank=True)
+
+    class Membership(models.TextChoices):
+        MEMBER = "MEMBER", "عضو"
+        NON_MEMBER = "NON_MEMBER", "غير عضو"
+
+    # العضوية وصف ثابت على الطرف لا على البوليصة: البوليصة تقرأ النسبة منه
+    # وتنسخها على نفسها وقت الحفظ، فلا يغيّر تعديل النسبة لاحقًا مستندًا صادرًا.
+    membership_type = models.CharField(
+        "نوع العضوية", max_length=10, choices=Membership.choices, default=Membership.NON_MEMBER
+    )
+    membership_number = models.CharField("رقم العضوية", max_length=50, blank=True)
+    membership_date = models.DateField("تاريخ العضوية", null=True, blank=True)
+    # تاريخ التجميد سقف لا مفتاح: لا بوليصة ولا استمارة صرف بتاريخ لاحق له،
+    # وما قبله يبقى مستحقًا يُصفّى بالعضوية العادية. تاريخ لا Boolean لأن
+    # المستندات المؤرخة قبل التجميد تظل صحيحة.
+    freeze_date = models.DateField("تاريخ التجميد", null=True, blank=True)
+    member_commission_rate = models.DecimalField(
+        "نسبة عمولة العضو %", max_digits=5, decimal_places=2, default=Decimal("0")
+    )
+    non_member_commission_rate = models.DecimalField(
+        "نسبة عمولة غير العضو %", max_digits=5, decimal_places=2, default=Decimal("0")
+    )
+
     notes = models.TextField("ملاحظات", blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -500,6 +523,17 @@ class OwnerProfile(models.Model):
         verbose_name = "صاحب عربية"
         verbose_name_plural = "أصحاب العربيات"
         ordering = ["owner__name"]
+
+    @property
+    def effective_commission_rate(self):
+        """نسبة عمولة الطرف حسب نوع عضويته — تُنسخ على البوليصة وقت الحفظ."""
+        if self.membership_type == OwnerProfile.Membership.MEMBER:
+            return self.member_commission_rate
+        return self.non_member_commission_rate
+
+    def is_frozen_on(self, day):
+        """تاريخ التجميد سقف: أي مستند بتاريخ لاحق له مرفوض."""
+        return bool(self.freeze_date and day and day > self.freeze_date)
 
     def __str__(self):
         return str(self.owner)

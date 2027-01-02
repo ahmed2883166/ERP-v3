@@ -299,8 +299,43 @@ def assert_no_overlapping_owner_agreement(company, owner, *, valid_from, valid_t
             )
 
 
+def owner_profile_for(company, owner):
+    """ملف صاحب العربية إن وُجد — العضوية والنسب تعيش هناك لا على المورّد."""
+    if owner is None or company is None:
+        return None
+    return OwnerProfile.objects.filter(company=company, owner=owner).first()
+
+
+def assert_owner_not_frozen(company, owner, day, *, document="بوليصة"):
+    """تاريخ التجميد سقف: لا مستند نقل جديد بتاريخ لاحق له.
+
+    المنع عند إدخال المستند نفسه لا عند صرفه: صاحب العربية المتجمّد لا
+    تُفتح له بوليصة ولا استمارة صرف بتاريخ بعد التجميد، وما قبل التجميد
+    يبقى مستحقًا يُصفّى بعضويته العادية. الحارس هنا واحد لكل المسارات
+    (الواجهة والخدمات) حتى لا يعتمد على شاشة واحدة تنساه.
+    """
+    profile = owner_profile_for(company, owner)
+    if profile is None or not profile.is_frozen_on(day):
+        return
+    raise ValueError(
+        f"عضوية صاحب العربية متجمّدة من {profile.freeze_date:%Y-%m-%d} — "
+        f"لا يُسمح بإصدار {document} بتاريخ {day:%Y-%m-%d} أو بعده. "
+        "المستحقات السابقة لتاريخ التجميد تُصفّى عادي."
+    )
+
+
 def refresh_waybill_snapshots(waybill, *, apply_agreement=True):
     """تحديث المندوب والربح والاحتجاز قبل التسليم/التسوية."""
+    # التجميد يُفحص بتاريخ البوليصة نفسه لا بتاريخ اليوم: بوليصة قديمة
+    # تُعدَّل ملاحظاتها اليوم تبقى مشروعة لأن تاريخها قبل السقف.
+    assert_owner_not_frozen(waybill.company, waybill.owner, waybill.pickup_date or clock_today())
+    # نسبة العمولة الافتراضية من الطرف حسب نوع عضويته. تُنسخ على البوليصة
+    # الآن (commission_rate حقل محفوظ) فلا تغيّر نسبة الطرف لاحقًا بوالص
+    # صادرة. النسبة المرسلة صراحةً من الشاشة تبقى كما هي.
+    if waybill.pricing_mode == Waybill.PricingMode.COMMISSION and not waybill.commission_rate:
+        profile = owner_profile_for(waybill.company, waybill.owner)
+        if profile is not None and profile.effective_commission_rate:
+            waybill.commission_rate = profile.effective_commission_rate
     if waybill.delegate_id is None:
         profile = ShipperProfile.objects.filter(company=waybill.company, customer=waybill.shipper).first()
         if profile and profile.delegate_id:
@@ -2780,6 +2815,10 @@ def create_owner_settlement(
                 f"تاريخ التسوية ({settlement_date}) يسبق تسليم البوليصة {waybill.number} "
                 f"({waybill.delivery_date}) — سوِّ بتاريخ التسليم أو بعده."
             )
+        # حارس احتياطي: بوليصة بتاريخ بعد التجميد لا تُصفّى أصلًا — المنع
+        # الأساسي عند الإدخال، وهذا يمنع تسريب بوليصة أُنشئت قبل التجميد
+        # بتاريخ لاحق له أو أُنشئت من مسار لم يمر على الحارس.
+        assert_owner_not_frozen(company, owner, waybill.pickup_date or settlement_date, document="استمارة صرف")
         amounts = compute_waybill_amounts(waybill)
         gross += amounts["owner_gross"]
         withholding += money(waybill.withholding_amount)

@@ -2617,6 +2617,14 @@ export interface IncomeStatement {
   net_income: number;
   /** بنود القائمة بمجموعاتها — ورقة الطباعة تعرضها سطرًا لكل حساب. */
   sections?: BalanceSheetSection[];
+  /** حسابات 4xxx/5xxx صُنّفت غلط فحُسبت بالكود كاحتياطي — تُعلَن للمستخدم. */
+  classification_warnings?: {
+    code: string;
+    name: string;
+    kind: string;
+    treated_as: string;
+    reason: string;
+  }[];
 }
 
 /** سطر بند في الميزانية: الحساب واسمه ومدينه ودائنه ورصيده. */

@@ -363,6 +363,13 @@ export function SearchSelect({
               aria-selected={isSelected}
               className="account-picker-option"
               onMouseEnter={() => setActive(index)}
+              // الاختيار بالماوس كان بيضيع: mousedown على الخيار بيسحب التركيز
+              // من الخانة → onBlur يجدول الإغلاق → والقايمة تتقفل قبل ما
+              // onClick يوصل، فيفضل السطر مش متضاف (شكوى أحمد ٢ يناير).
+              // منع الـdefault على pointerdown/mousedown يخلّي التركيز في
+              // الخانة، فالنقر يوصل كامل. اللمس كمان بيغطّيه pointerdown.
+              onPointerDown={(event) => event.preventDefault()}
+              onMouseDown={(event) => event.preventDefault()}
               onClick={() => choose(option.value)}
               style={{
                 display: "block",

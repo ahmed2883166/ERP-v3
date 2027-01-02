@@ -191,6 +191,11 @@ function Start-Server {
     if (-not $status.EnvFile) { throw "لم يُنفّذ الإعداد الأول بعد — اختر 5." }
     if (-not $status.DatabaseOk) { throw ("قاعدة البيانات غير متصلة: " + $status.DatabaseError) }
     if (-not $status.FrontendBuilt) { throw "الواجهة غير مبنية — اختر 8 لبنائها." }
+    # نفس قاعدة واجهة الأداة: migrate قبل التشغيل — كود جديد على مخطط قديم
+    # بيرجع ٥٠٠ في أول تحميل (حادثة ٢ يناير).
+    Write-Line "تحديث قاعدة البيانات قبل التشغيل ..."
+    $migrate = Invoke-ErpManage -Arguments @("migrate", "--noinput") -OnLine { param($l) Write-Line $l } -TimeoutSec 3600
+    if ($migrate.ExitCode -ne 0) { throw "فشل تحديث قاعدة البيانات (migrate) — البرنامج لن يشتغل على مخطط قديم." }
     Start-ErpBackend -OnLine { param($l) Write-Line $l }
     Start-ErpFrontend -OnLine { param($l) Write-Line $l }
     $url = Open-ErpBrowser

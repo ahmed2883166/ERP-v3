@@ -1073,5 +1073,171 @@ class KeysSurviveUpdateTests(unittest.TestCase):
         self.assertTrue(self.field_key.is_file())
 
 
+
+
+class ToolkitSelfUpdateTests(unittest.TestCase):
+    """الأداة الشغالة من جوه التثبيت: التحديث ما يلمسش tools/owner-toolkit.
+
+    العيب اللي اتصحح (٢ يناير): التحديث كان ينسخ الأداة فوق نفسها وهي شغالة
+    (WinError 32 على erp_upgrade.py)، والفشل في النص كان ممكن يشيل/يبدّل ملف
+    المساعد نفسه فيصير الرجوع مستحيلًا («مساعد التحديث مفقود»).
+    """
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        base = Path(self.tmp.name)
+        self.install = make_source_install(base / "install", code="old")
+        toolkit = self.install / "tools" / "owner-toolkit"
+        (toolkit / "py").mkdir(parents=True)
+        (toolkit / "lib").mkdir(parents=True)
+        (toolkit / "py" / "erp_upgrade.py").write_text("# old helper\n", encoding="utf-8")
+        (toolkit / "lib" / "Admrail-Upgrade.ps1").write_text("# old lib\n", encoding="utf-8")
+        self.source = make_source_install(base / "package", version="v6", code="new")
+        src_toolkit = self.source / "tools" / "owner-toolkit"
+        (src_toolkit / "py").mkdir(parents=True)
+        (src_toolkit / "lib").mkdir(parents=True)
+        (src_toolkit / "py" / "erp_upgrade.py").write_text("# NEW helper\n", encoding="utf-8")
+        (src_toolkit / "lib" / "Admrail-Upgrade.ps1").write_text("# NEW lib\n", encoding="utf-8")
+        self.versions = base / "versions"
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_toolkit_paths_are_treated_as_client_data(self):
+        self.assertTrue(erp_upgrade._preserved(Path("tools/owner-toolkit/py/erp_upgrade.py")))
+        self.assertTrue(erp_upgrade._preserved(Path("tools/owner-toolkit/lib/Admrail-Upgrade.ps1")))
+
+    def test_update_does_not_touch_the_running_toolkit(self):
+        report = erp_upgrade.apply_update(self.install, self.source, delete_stale=True)
+        self.assertTrue(report.get("toolkit_untouched"))
+        helper = self.install / "tools" / "owner-toolkit" / "py" / "erp_upgrade.py"
+        lib = self.install / "tools" / "owner-toolkit" / "lib" / "Admrail-Upgrade.ps1"
+        self.assertEqual(helper.read_text(encoding="utf-8"), "# old helper\n")
+        self.assertEqual(lib.read_text(encoding="utf-8"), "# old lib\n")
+        # الكود الجديد نفسه اتنسخ فعلًا — الاستثناء على الأداة بس.
+        self.assertIn("new", (self.install / "backend" / "settings.py").read_text(encoding="utf-8"))
+
+    def test_restore_works_after_a_copy_failure_in_the_middle(self):
+        snap = erp_upgrade.snapshot(self.install, self.versions, keep=1, label="قبل التحديث")
+        original = erp_upgrade._copy_file
+        calls = {"n": 0}
+
+        def flaky(source, target):
+            calls["n"] += 1
+            if calls["n"] >= 1:
+                raise OSError(32, "العملية غير ممكنة لأن الملف مشغول بعملية أخرى")
+            return original(source, target)
+
+        erp_upgrade._copy_file = flaky
+        try:
+            with self.assertRaises(erp_upgrade.UpgradeError):
+                erp_upgrade.apply_update(self.install, self.source)
+        finally:
+            erp_upgrade._copy_file = original
+        # الرجوع لازم يشتغل من اللقطة، والمساعد مش محتاج أي ملف جوّه الأداة.
+        report = erp_upgrade.recover(self.install, Path(snap["snapshot"]))
+        self.assertEqual(report["state"], "recovered")
+        self.assertIn("old", (self.install / "backend" / "settings.py").read_text(encoding="utf-8"))
+        self.assertTrue((self.install / "tools" / "owner-toolkit" / "py" / "erp_upgrade.py").is_file())
+
+
+class SnapshotAtomicityTests(unittest.TestCase):
+    """لقطة الإصدار ما تبقاش موجودة ناقصة أبدًا.
+
+    العيب اللي اتصحح (٢ يناير): نسخ ملف مشغول أثناء إنشاء اللقطة كان يسيب
+    مجلد لقطة بلا محتوى كامل، فالرجوع يقول «لقطة الإصدار غير صالحة» بعد فشل
+    التحديث — أي إن اللقطة الوحيدة المتاحة ناقصة وقت الحاجة لها.
+    """
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        base = Path(self.tmp.name)
+        self.install = make_source_install(base / "install", code="old")
+        self.versions = base / "versions"
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_a_failed_snapshot_leaves_no_snapshot_folder(self):
+        original = erp_upgrade._copy_file
+        calls = {"n": 0}
+
+        def flaky(source, target):
+            calls["n"] += 1
+            if calls["n"] == 2:
+                raise OSError(32, "الملف مشغول بعملية أخرى")
+            return original(source, target)
+
+        erp_upgrade._copy_file = flaky
+        try:
+            with self.assertRaises(OSError):
+                erp_upgrade.snapshot(self.install, self.versions, keep=3)
+        finally:
+            erp_upgrade._copy_file = original
+        leftovers = [p.name for p in self.versions.iterdir()] if self.versions.exists() else []
+        self.assertEqual(leftovers, [], f"فضلت مجلدات لقطة ناقصة: {leftovers}")
+
+    def test_a_complete_snapshot_is_named_and_restorable(self):
+        snap = erp_upgrade.snapshot(self.install, self.versions, keep=3)
+        target = Path(snap["snapshot"])
+        self.assertTrue(target.is_dir())
+        self.assertTrue((target / "install" / "backend" / "manage.py").is_file())
+        self.assertFalse(list(self.versions.glob("*.partial")), "مجلد .partial فضل بعد نجاح اللقطة")
+        (self.install / "backend" / "settings.py").write_text("# broken\n", encoding="utf-8")
+        erp_upgrade.restore(self.install, target)
+        self.assertIn("old", (self.install / "backend" / "settings.py").read_text(encoding="utf-8"))
+
+    def test_restore_refuses_an_incomplete_snapshot_with_a_clear_message(self):
+        target = self.versions / "20260101-000000"
+        (target / "install").mkdir(parents=True)
+        with self.assertRaises(erp_upgrade.UpgradeError) as caught:
+            erp_upgrade.restore(self.install, target)
+        self.assertIn("ناقصة", str(caught.exception))
+
+
+
+
+class ForcedReupdateTests(unittest.TestCase):
+    """إعادة تحديث كاملة بعد فشل نصّي: تنسخ كل الملفات وتكمّل.
+
+    العيب اللي اتصحح (٢ يناير): بعد فشل في النص، سجل التحديث المفتوح كان
+    يمنع أي محاولة تانية، والرجوع كان مستحيلًا لأن اللقطة ناقصة — فيقف
+    المستخدم بين حاجزين. الآن `force` يسجّل المحاولة القديمة كـsuperseded
+    ويعيد نسخ كل الملفات (بلا اختصار «غير متغير») ويكمل ترحيلات وبناء.
+    """
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        base = Path(self.tmp.name)
+        self.install = make_source_install(base / "install", code="old")
+        self.source = make_source_install(base / "package", version="v6", code="new")
+        self.versions = base / "versions"
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_open_journal_blocks_a_plain_update(self):
+        erp_upgrade._write_journal(
+            self.install, {"state": "in-progress", "started_at": "2026-12-20T10:00:00"}
+        )
+        with self.assertRaises(erp_upgrade.UpgradeError) as caught:
+            erp_upgrade.apply_update(self.install, self.source)
+        self.assertIn("انقطع", str(caught.exception))
+
+    def test_force_reupdate_completes_and_copies_every_file(self):
+        erp_upgrade._write_journal(
+            self.install, {"state": "in-progress", "started_at": "2026-12-20T10:00:00"}
+        )
+        # نص الكود اتنسخ في محاولة فاشلة: ملف واحد جديد والباقي قديم.
+        (self.install / "backend" / "settings.py").write_text("# half copied\n", encoding="utf-8")
+        report = erp_upgrade.apply_update(self.install, self.source, force=True)
+        self.assertGreater(report["copied"], 0)
+        self.assertEqual(report["unchanged"], 0, "الإعادة الكاملة ما تختصرش ملفات بحجة إنها متغيرة")
+        self.assertIn("new", (self.install / "backend" / "settings.py").read_text(encoding="utf-8"))
+        self.assertIn("readme new", (self.install / "README.md").read_text(encoding="utf-8"))
+        journal = erp_upgrade.read_journal(self.install)
+        self.assertEqual(journal["state"], "done")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

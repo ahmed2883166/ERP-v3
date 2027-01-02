@@ -90,3 +90,43 @@ describe("SearchSelect — عرض القيمة المختارة", () => {
     expect(input().getAttribute("data-value")).toBe("12");
   });
 });
+
+describe("SearchSelect — الاختيار بالماوس (عيب ٢ يناير)", () => {
+  // العيب: mousedown على الخيار كان بيسحب التركيز من الخانة → onBlur يجدول
+  // إغلاق القايمة → onClick بيضيع → السطر مش بيتضاف. الحل: منع الـdefault
+  // على pointerdown/mousedown فيبقى التركيز في الخانة والنقر يوصل كامل.
+  it("النقر الكامل (pointerdown + mousedown + click) بيسجّل الاختيار", () => {
+    render(<Harness />);
+    fireEvent.focus(input());
+    fireEvent.change(input(), { target: { value: "الصندوق" } });
+    const listId = input().getAttribute("aria-controls") as string;
+    const list = document.getElementById(listId) as HTMLElement;
+    const option = within(list).getByText(/الصندوق/).closest("button") as HTMLElement;
+    fireEvent.pointerDown(option);
+    fireEvent.mouseDown(option);
+    fireEvent.click(option);
+    expect(input().getAttribute("data-value")).toBe("13");
+    expect(input().value).toBe("1210 — الصندوق");
+  });
+
+  it("mousedown على الخيار ما بيقفلش القايمة قبل النقر", () => {
+    render(<Harness />);
+    fireEvent.focus(input());
+    const listId = input().getAttribute("aria-controls") as string;
+    const list = document.getElementById(listId) as HTMLElement;
+    const option = within(list).getAllByRole("option")[0];
+    const event = new MouseEvent("mousedown", { bubbles: true, cancelable: true });
+    option.dispatchEvent(event);
+    // preventDefault مطلوب: بدونه الخانة تفقد التركيز والقايمة تتقفل.
+    expect(event.defaultPrevented).toBe(true);
+  });
+
+  it("الضغط بره القايمة بيقفلها بلا ما يغيّر القيمة", () => {
+    render(<Harness />);
+    pick("المخزون");
+    fireEvent.focus(input());
+    fireEvent.blur(input());
+    fireEvent.click(document.body);
+    expect(input().getAttribute("data-value")).toBe("12");
+  });
+});

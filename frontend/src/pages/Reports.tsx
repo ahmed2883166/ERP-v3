@@ -296,7 +296,21 @@ export function IncomeStatementPage() {
         ) : !rep.data ? (
           <EmptyState title="لا توجد بيانات." />
         ) : (
-          <ScreenStatement columns={columns} rows={rows} />
+          <>
+            {/* تصنيف حسابات مش صحيح كان بيخلي الإيراد أو التكلفة يختفوا من
+                القائمة بلا أثر. الخدمة ترجع الحسابات اللي اتعاملت بالكود
+                كاحتياطي، والقائمة تقولها للمستخدم بدل ما تخفيها (قرار ٢ يناير). */}
+            {(rep.data.classification_warnings ?? []).length > 0 && (
+              <div className="notice notice--warning" role="status" style={{ marginBottom: "0.6rem" }}>
+                <strong>تنبيه تصنيف حسابات:</strong>{" "}
+                {(rep.data.classification_warnings ?? [])
+                  .map((w) => `${w.code} ${w.name} (${w.treated_as === "revenue" ? "حُسب إيرادًا" : "حُسب تكلفة مبيعات"})`)
+                  .join(" · ")}
+                {" — "}صحّح نوع الحساب من شاشة دليل الحسابات ليطابق التصنيف.
+              </div>
+            )}
+            <ScreenStatement columns={columns} rows={rows} />
+          </>
         )}
       </ReportShell>
       {print.printing && rep.data && (

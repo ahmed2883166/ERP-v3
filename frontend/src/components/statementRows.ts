@@ -304,10 +304,13 @@ export function incomeStatementRows(
 
   // بنود المصروف تُعرض بالسالب بين قوسين (خصم في القائمة)، فتجميع العمود
   // يعطي مجمل الربح ثم نتيجة التشغيل ثم صافي الربح بلا لبس في الإشارة.
-  const sectionBlock = (key: string, fallback: string, negative = false) => {
+  const sectionBlock = (key: string, fallback: string, negative = false, alwaysShow = false) => {
     const section = sections.get(key);
     if (!section) return;
-    if (section.lines.length === 0 && num(section.total) === 0) return;
+    // بند الإيراد وتكلفة البضاعة يظهران دائمًا: شركة بلا حركة أو بتصنيف
+    // ناقص كانت تطبع «مجمل الربح» و«صافي الربح» فقط، فيقرأ المستخدم نتيجة
+    // بلا بنودها (عيب ٢ يناير). باقي البنود تظل تُخفى وهي صفر بلا سطور.
+    if (!alwaysShow && section.lines.length === 0 && num(section.total) === 0) return;
     const sign = negative ? -1 : 1;
     // اسم الورقة لا اسم البند الداخلي: «مصروفات أخرى» في الخدمة هي
     // «مصروفات تشغيلية» في القائمة المطبوعة (القارئ يقرأ الورقة لا الكود).
@@ -339,8 +342,8 @@ export function incomeStatementRows(
     );
   };
 
-  sectionBlock("activity_revenue", "إيراد النشاط");
-  sectionBlock("cogs", "تكلفة البضاعة المباعة", true);
+  sectionBlock("activity_revenue", "إيراد النشاط", false, true);
+  sectionBlock("cogs", "تكلفة البضاعة المباعة", true, true);
   sectionBlock("project_costs", "تكاليف مباشرة (مشاريع وخدمات)", true);
   rows.push(amountRow("مجمل الربح", data.gross_profit, withPrior, prior ? num(prior.gross_profit) : undefined, "total"));
 

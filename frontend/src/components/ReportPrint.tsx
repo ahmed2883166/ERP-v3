@@ -50,11 +50,18 @@ export function ReportPrint({
       {sections.map((section, index) => (
         <div key={`${section.title ?? "section"}-${index}`} style={{ marginBottom: "0.6rem" }}>
           {section.title && <h3 className="card-subtitle">{section.title}</h3>}
-          <table className="table dense">
+          <table className="table dense report-print-table">
             <thead>
               <tr>
                 {section.columns.map((column, i) => (
-                  <th key={`${column}-${i}`} className={i >= (section.numericFrom ?? 1) ? "num" : undefined}>
+                  <th
+                    key={`${column}-${i}`}
+                    className={[
+                      i >= (section.numericFrom ?? 1) ? "num" : "",
+                      i === 0 ? "report-print-serial" : "",
+                      i === 1 ? "report-print-name" : "",
+                    ].filter(Boolean).join(" ") || undefined}
+                  >
                     {column}
                   </th>
                 ))}
@@ -71,7 +78,11 @@ export function ReportPrint({
                   {row.map((cell, cellIndex) => (
                     <td
                       key={cellIndex}
-                      className={cellIndex >= (section.numericFrom ?? 1) ? "num" : undefined}
+                      className={[
+                        cellIndex >= (section.numericFrom ?? 1) ? "num" : "",
+                        cellIndex === 0 ? "report-print-serial" : "",
+                        cellIndex === 1 ? "report-print-name" : "",
+                      ].filter(Boolean).join(" ") || undefined}
                     >
                       {cell}
                     </td>

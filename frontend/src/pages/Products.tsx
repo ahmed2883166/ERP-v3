@@ -18,6 +18,7 @@ import { usePermissions } from "../permissions";
 import { Card, CreatePermissionNotice, DataTable, ErrorBox, Loading, PageHeader, useLoad, CreateLink } from "../components/ui";
 import { ListFilters, useDebouncedValue } from "../components/ListFilters";
 import { Button } from "../components/Button";
+import { ExtraOptions } from "../components/ExtraOptions";
 import { EmptyState } from "../components/EmptyState";
 import { ProductCategoryAccounts } from "../components/CategoryAccountLinks";
 import { ProductCardLink, ProductThumb } from "../components/ProductCard";
@@ -325,14 +326,7 @@ export default function ProductsPage() {
               تُعرَّف بالأسفل بمعامل تحويل وسعر لكل وحدة.
             </small>
           </label>
-          <label className="field">
-            <span>اسم الوحدة في المستندات</span>
-            <input value={unit} onChange={(e) => setUnit(e.target.value)} placeholder="قطعة" />
-          </label>
-          <label className="field">
-            <span>الباركود</span>
-            <input value={barcode} onChange={(e) => setBarcode(e.target.value)} />
-          </label>
+          {/* نوع الصنف يفضل ظاهر (بيغيّر سلوك المخزون)، والباقي ثانوي. */}
           <label className="field">
             <span>نوع الصنف</span>
             <span>
@@ -343,6 +337,17 @@ export default function ProductsPage() {
               />{" "}
               منتج خدمة (بلا مخزون)
             </span>
+          </label>
+          {/* خيارات إضافية (قرار ٢ يناير): اسم الوحدة في المستندات والباركود
+              ونوع سلع الجدول والفئة — مش مؤثرة في الأرصدة ولا الأسعار. */}
+          <ExtraOptions label="خيارات إضافية (وحدة المستندات · باركود · فئة)">
+          <label className="field">
+            <span>اسم الوحدة في المستندات</span>
+            <input value={unit} onChange={(e) => setUnit(e.target.value)} placeholder="قطعة" />
+          </label>
+          <label className="field">
+            <span>الباركود</span>
+            <input value={barcode} onChange={(e) => setBarcode(e.target.value)} />
           </label>
           <label className="field">
             <span>نوع سلع الجدول (إقرار الضريبة)</span>
@@ -385,6 +390,8 @@ export default function ProductsPage() {
               </div>
             </div>
           )}
+
+          </ExtraOptions>
           <label className="field">
             <span>سعر البيع *</span>
             <input type="number" step="0.01" min="0" value={salePrice} onChange={(e) => setSalePrice(e.target.value)} required />

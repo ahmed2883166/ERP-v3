@@ -226,16 +226,18 @@ export default function BonusReportPage() {
           note={report.basis_note}
           sections={[
             {
-              columns: ["م", "اسم الموظف", "الحافز"],
+              columns: ["م", "اسم الموظف", "الحافز", "التوقيع"],
               rows: sortedBonusRows.map((r, index) => [
                 String(index + 1),
                 r.employee_name,
                 fmtMoney(r.amount),
+                "",
               ]),
               totalRow: [
                 "",
                 `الإجمالي (${report.totals.employee_count} موظف)`,
                 fmtMoney(report.totals.amount),
+                "",
               ],
             },
           ]}

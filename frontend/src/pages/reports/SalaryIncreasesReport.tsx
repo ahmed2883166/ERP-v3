@@ -197,13 +197,14 @@ export function SalaryIncreasesReportPage() {
           note="الأرقام من سطور قرارات الزيادة وقت تطبيقها — لا تتغيّر بعد زيادات لاحقة على بطاقة الموظف."
           sections={[
             {
-              columns: ["م", "اسم الموظف", "الأساسي", "مبلغ العلاوة", "الأساسي الجديد"],
+              columns: ["م", "اسم الموظف", "الأساسي", "مبلغ العلاوة", "الأساسي الجديد", "التوقيع"],
               rows: sortedRows.map((row, index) => [
                 String(index + 1),
                 row.name,
                 fmtMoney(row.previous_salary),
                 fmtMoney(row.increase),
                 fmtMoney(row.new_salary),
+                "",
               ]),
               totalRow: [
                 "",
@@ -211,6 +212,7 @@ export function SalaryIncreasesReportPage() {
                 fmtMoney(data.totals.previous),
                 fmtMoney(data.totals.increase),
                 fmtMoney(data.totals.new),
+                "",
               ],
             },
           ]}

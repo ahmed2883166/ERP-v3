@@ -11,6 +11,13 @@ import { useEffect, useState, type FormEvent } from "react";
 import { Link, useMatch, useNavigate } from "react-router-dom";
 import { apiDownload, apiGet, apiPost, companyIdOf, fmtMoney, type Department, type Employee } from "../../api";
 import { useAuth } from "../../auth";
+import {
+  AddAllButton,
+  EligibilityMoveButton,
+  EligibilityMoveLog,
+  recordMove,
+  type EligibilityMove,
+} from "../../components/EligibilityMoves";
 import { useDefaultBranch } from "../../hooks/useDefaultBranch";
 import { usePermissions } from "../../permissions";
 import {
@@ -168,6 +175,9 @@ export default function SalaryIncreasesPage() {
   const [employeeSearch, setEmployeeSearch] = useState("");
   // تابا جدول الاختيار: المستحقون وغير المستحقين (قرار أحمد ٢٨/١٢).
   const [employeeTab, setEmployeeTab] = useState<"eligible" | "excluded">("eligible");
+  // سجل حركات النقل: «مين نقل ومتى» — نفس مكوّن المكافآت (قرار ٢ يناير).
+  const [moves, setMoves] = useState<EligibilityMove[]>([]);
+  const userName = [user?.first_name, user?.username].filter(Boolean).join(" ") || "المستخدم";
   const [contractType, setContractType] = useState("");
   const [department, setDepartment] = useState("");
   const [selected, setSelected] = useState<number[]>([]);
@@ -595,7 +605,27 @@ export default function SalaryIncreasesPage() {
                   >
                     إلغاء الكل
                   </Button>
+                  {employeeTab === "excluded" && (
+                    <AddAllButton
+                      count={tableRows.filter((emp) => !blockedIds.has(emp.id)).length}
+                      onClick={() =>
+                        setSelected((current) => {
+                          const next = [...current];
+                          tableRows.forEach((emp) => {
+                            if (blockedIds.has(emp.id) || next.includes(emp.id)) return;
+                            next.push(emp.id);
+                            setMoves((log) => [
+                              ...log,
+                              recordMove(emp.id, emp.full_name_ar, "add", userName),
+                            ]);
+                          });
+                          return next;
+                        })
+                      }
+                    />
+                  )}
                 </div>
+                <EligibilityMoveLog moves={moves} />
                 <DataTable
                   dense
                   columns={[
@@ -615,6 +645,32 @@ export default function SalaryIncreasesPage() {
                                 : current.filter((id) => id !== emp.id),
                             )
                           }
+                        />
+                      ),
+                    },
+                    {
+                      key: "move",
+                      header: "النقل",
+                      className: "nowrap",
+                      render: (emp: Employee) => (
+                        <EligibilityMoveButton
+                          direction={employeeTab === "eligible" ? "remove" : "add"}
+                          employeeName={emp.full_name_ar}
+                          disabled={employeeTab === "excluded" && blockedIds.has(emp.id)}
+                          onClick={() => {
+                            const adding = employeeTab !== "eligible";
+                            setSelected((current) =>
+                              adding
+                                ? current.includes(emp.id)
+                                  ? current
+                                  : [...current, emp.id]
+                                : current.filter((id) => id !== emp.id),
+                            );
+                            setMoves((log) => [
+                              ...log,
+                              recordMove(emp.id, emp.full_name_ar, adding ? "add" : "remove", userName),
+                            ]);
+                          }}
                         />
                       ),
                     },

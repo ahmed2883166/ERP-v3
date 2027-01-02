@@ -1195,5 +1195,49 @@ class SnapshotAtomicityTests(unittest.TestCase):
         self.assertIn("ناقصة", str(caught.exception))
 
 
+
+
+class ForcedReupdateTests(unittest.TestCase):
+    """إعادة تحديث كاملة بعد فشل نصّي: تنسخ كل الملفات وتكمّل.
+
+    العيب اللي اتصحح (٢ يناير): بعد فشل في النص، سجل التحديث المفتوح كان
+    يمنع أي محاولة تانية، والرجوع كان مستحيلًا لأن اللقطة ناقصة — فيقف
+    المستخدم بين حاجزين. الآن `force` يسجّل المحاولة القديمة كـsuperseded
+    ويعيد نسخ كل الملفات (بلا اختصار «غير متغير») ويكمل ترحيلات وبناء.
+    """
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        base = Path(self.tmp.name)
+        self.install = make_source_install(base / "install", code="old")
+        self.source = make_source_install(base / "package", version="v6", code="new")
+        self.versions = base / "versions"
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_open_journal_blocks_a_plain_update(self):
+        erp_upgrade._write_journal(
+            self.install, {"state": "in-progress", "started_at": "2026-12-20T10:00:00"}
+        )
+        with self.assertRaises(erp_upgrade.UpgradeError) as caught:
+            erp_upgrade.apply_update(self.install, self.source)
+        self.assertIn("انقطع", str(caught.exception))
+
+    def test_force_reupdate_completes_and_copies_every_file(self):
+        erp_upgrade._write_journal(
+            self.install, {"state": "in-progress", "started_at": "2026-12-20T10:00:00"}
+        )
+        # نص الكود اتنسخ في محاولة فاشلة: ملف واحد جديد والباقي قديم.
+        (self.install / "backend" / "settings.py").write_text("# half copied\n", encoding="utf-8")
+        report = erp_upgrade.apply_update(self.install, self.source, force=True)
+        self.assertGreater(report["copied"], 0)
+        self.assertEqual(report["unchanged"], 0, "الإعادة الكاملة ما تختصرش ملفات بحجة إنها متغيرة")
+        self.assertIn("new", (self.install / "backend" / "settings.py").read_text(encoding="utf-8"))
+        self.assertIn("readme new", (self.install / "README.md").read_text(encoding="utf-8"))
+        journal = erp_upgrade.read_journal(self.install)
+        self.assertEqual(journal["state"], "done")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

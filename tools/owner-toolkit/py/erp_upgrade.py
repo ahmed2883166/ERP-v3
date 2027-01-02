@@ -711,6 +711,7 @@ def apply_update(
     dry_run: bool = False,
     delete_stale: bool = False,
     snapshot_path: Path | None = None,
+    force: bool = False,
 ) -> dict:
     """نسخ كود الإصدار الجديد فوق التثبيت — من مجلد أو من أرشيف ZIP.
 
@@ -725,6 +726,7 @@ def apply_update(
             dry_run=dry_run,
             delete_stale=delete_stale,
             snapshot_path=snapshot_path,
+            force=force,
         )
     finally:
         if temp is not None:
@@ -741,6 +743,7 @@ def _apply_update(
     dry_run: bool = False,
     delete_stale: bool = False,
     snapshot_path: Path | None = None,
+    force: bool = False,
 ) -> dict:
     """نسخ كود الإصدار الجديد فوق التثبيت، مع الحفاظ على بيانات العميل.
 
@@ -757,6 +760,21 @@ def _apply_update(
         )
     _guard_paths(install, source, other_role="الحزمة الجديدة")
     pending = _interrupted(install)
+    if pending is not None and force and not dry_run:
+        # إعادة تحديث كاملة بعد فشل نصّي: النسخ ذري لكل ملف، وإعادة النسخ من
+        # الحزمة الصحيحة تعيد التثبيت لحالة متسقة. تُسجَّل المحاولة السابقة
+        # في السجل ثم يُفتح سجل جديد — لا نكمل فوق كود مختلط بلا أثر.
+        _write_journal(
+            install,
+            {
+                "state": "superseded",
+                "started_at": pending.get("started_at", ""),
+                "source": pending.get("source", ""),
+                "snapshot": pending.get("snapshot", ""),
+                "superseded_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
+            },
+        )
+        pending = None
     if pending is not None and not dry_run:
         raise UpgradeError(
             "تحديث سابق انقطع في منتصف نسخ الملفات، والتثبيت الآن بكود مختلط. "
@@ -785,7 +803,12 @@ def _apply_update(
         target = install / relative
         origin = source / relative
         planned.append(str(relative))
-        if target.is_file() and target.stat().st_size == origin.stat().st_size and _sha256(target) == _sha256(origin):
+        if (
+            not force
+            and target.is_file()
+            and target.stat().st_size == origin.stat().st_size
+            and _sha256(target) == _sha256(origin)
+        ):
             unchanged += 1
             continue
         if not dry_run:
@@ -1029,6 +1052,7 @@ def main(argv: list[str]) -> int:
     p.add_argument("--protect", action="append", default=[], help="اسم لقطة لا تُحذف في التدوير (قابلة للتكرار).")
 
     p = sub.add_parser("apply")
+    p.add_argument("--force", action="store_true", help="إعادة تحديث كاملة حتى لو فيه محاولة منقطعة")
     p.add_argument("--install", required=True)
     p.add_argument("--source", required=True)
     p.add_argument("--dry-run", action="store_true")
@@ -1087,6 +1111,7 @@ def main(argv: list[str]) -> int:
                 dry_run=args.dry_run,
                 delete_stale=args.delete_stale,
                 snapshot_path=_resolved(Path(args.snapshot)) if args.snapshot else None,
+                force=getattr(args, "force", False),
             )
         elif args.command == "recover":
             payload = recover(

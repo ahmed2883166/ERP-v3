@@ -987,7 +987,10 @@ function Update-ErpInstall {
         }
         # بند ١٠٢: اللقطة تُسجَّل في سجل التحديث، فانقطاع في منتصف النسخ
         # يُكتشف في المحاولة التالية ويُرجَع منه بدل إكمال كود مختلط.
-        $applied = Invoke-ErpUpgradeHelper -Arguments @("apply", "--install", $layout.Root, "--source", $sourceRoot, "--delete-stale", "--snapshot", [string]$snapshot.snapshot)
+        # --force: المحاولة السابقة المنقطعة ما تقفش في طريق الإعادة. النسخ ذري
+        # لكل ملف، وإعادة النسخ الكاملة من الحزمة الصحيحة هي الطريق الأسرع
+        # لإرجاع تثبيت نصّي إلى حالة متسقة (قرار ٢ يناير بعد حادثة أحمد).
+        $applied = Invoke-ErpUpgradeHelper -Arguments @("apply", "--install", $layout.Root, "--source", $sourceRoot, "--delete-stale", "--snapshot", [string]$snapshot.snapshot, "--force")
         Say ("ملفات تغيّرت: " + $applied.copied + " — بلا تغيير: " + $applied.unchanged + " — حُذف من الإصدار القديم: " + $applied.deleted_count)
         # الشجرة كلها اتكتبت من جديد: أول إقلاع بعدها بياخد وقت أطول، فالعلامة
         # بتدي Start-ErpBackend محاولة إضافية واحدة (حتى لو التشغيل اتعمل يدويًا

@@ -32,6 +32,7 @@ import { Button } from "../../components/Button";
 import { JournalEntryCard, JournalInlineLink } from "../../components/JournalEntryCard";
 import { EmptyState } from "../../components/EmptyState";
 import { resolveDefaultBranch } from "../../hooks/useDefaultBranch";
+import { ExtraOptions } from "../../components/ExtraOptions";
 
 interface VisitForm {
   branch: string;
@@ -255,7 +256,10 @@ export default function VisitsPage() {
               <span>تاريخ الزيارة *</span>
               <DateInput value={form.visit_date} onChange={(v) => setF("visit_date", v)} required />
             </label>
-            <label className="field">
+                          {/* خيارات إضافية (قرار ٢ يناير): التشخيص والعلامات الحيوية
+                  ثانوية — الفرع والمريض والموعد والطبيب وتاريخ الزيارة ظاهرين. */}
+              <ExtraOptions label="خيارات إضافية (التشخيص والعلامات الحيوية)">
+<label className="field">
               <span>كود التشخيص (ICD)</span>
               <input value={form.diagnosis_code} onChange={(e) => setF("diagnosis_code", e.target.value)} placeholder="مثال: J06.9" />
             </label>
@@ -283,6 +287,7 @@ export default function VisitsPage() {
               <span>ملاحظات</span>
               <input value={form.notes} onChange={(e) => setF("notes", e.target.value)} />
             </label>
+              </ExtraOptions>
             <div className="form-actions">
               <Button variant="primary" type="submit" disabled={saving}>
                 {saving ? "جارٍ الحفظ…" : "إنشاء الزيارة"}

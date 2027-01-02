@@ -33,6 +33,7 @@ import {
   useLedgerTree,
 } from "../components/LedgerTreeAccount";
 import { SearchSelect } from "../components/SearchSelect";
+import { ExtraOptions } from "../components/ExtraOptions";
 
 type AdvanceStatus = CustomerAdvance["status"];
 
@@ -508,7 +509,10 @@ export default function CustomerAdvancesPage() {
                 accounts={ledgerTree.data ?? []}
                 hint="فارغ = الجذر 2140."
               />
-              <label className="field">
+                              {/* خيارات إضافية (قرار ٢ يناير): مدة الخدمة والملاحظات ثانوية —
+                    الفرع والخزينة والتاريخ والمبلغ والضريبة ظاهرين دايمًا. */}
+                <ExtraOptions label="خيارات إضافية (مدة الخدمة · ملاحظات)">
+<label className="field">
                 <span>بداية مدة الخدمة (اختياري)</span>
                 <DateInput value={serviceStartDate} onChange={(v) => setServiceStartDate(v)} />
                 <small className="muted">مع عدد الشهور يولّد جدول إطفاء شهريًا.</small>
@@ -521,6 +525,7 @@ export default function CustomerAdvancesPage() {
                 <span>ملاحظات</span>
                 <input value={notes} onChange={(e) => setNotes(e.target.value)} />
               </label>
+                </ExtraOptions>
             </div>
             <p className="muted small">
               تُسجَّل النقدية مقابل التزام إيراد مقدم، دون المساس بذمم العميل أو الإيراد حتى الاعتراف.

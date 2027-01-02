@@ -13,6 +13,7 @@ import { ReportToolbar } from "../../components/ReportToolbar";
 import { DateInput } from "../../components/DateInput";
 import { fmtDateDMY } from "../../dates";
 import { monthStart, today } from "../commercial";
+import { useDefaultBranch } from "../../hooks/useDefaultBranch";
 
 interface Branch {
   id: number;
@@ -47,7 +48,8 @@ function SeparateSheetPage({ kind }: { kind: "overtime" | "allowance" }) {
   const companyId = companyIdOf(user);
   const [dateFrom, setDateFrom] = useState(monthStart());
   const [dateTo, setDateTo] = useState(today());
-  const [branch, setBranch] = useState("");
+  // الفرع الافتراضي من الترويسة لا فرع فارغ (فحص ساكن: شاشات الفرع).
+  const [branch, setBranch] = useDefaultBranch();
   const [showPrint, setShowPrint] = useState(false);
 
   const branches = useLoad<Branch[]>(() => apiGet<Branch[]>(`/core/branches/?company=${companyId}`), [companyId]);

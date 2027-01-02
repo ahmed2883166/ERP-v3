@@ -8,7 +8,7 @@
 import { Fragment, useState } from "react";
 import { apiDelete, apiGet, apiPatch, apiPost, companyIdOf } from "../../api";
 import { useAuth } from "../../auth";
-import { Card, DataTable, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
+import { Card, DataTable, ErrorBox, Loading, PageHeader, StatusBadge, useLoad } from "../../components/ui";
 import { DateInput } from "../../components/DateInput";
 import { Button } from "../../components/Button";
 import { usePermissions } from "../../permissions";
@@ -264,9 +264,9 @@ export function CarriersPage() {
                       <td className="col-serial">{index + 1}</td>
                       <td>{vehicle.plate_number}</td>
                       <td className="col-status">
-                        <span className={vehicle.status === "ACTIVE" ? "badge badge--ok" : "badge badge--muted"}>
+                        <StatusBadge tone={vehicle.status === "ACTIVE" ? "green" : "grey"}>
                           {vehicle.status_display}
-                        </span>
+                        </StatusBadge>
                       </td>
                       <td className="col-actions">
                         {vehicle.has_movements ? (

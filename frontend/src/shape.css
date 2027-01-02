@@ -589,7 +589,10 @@
 /* ============================================================
    شجرة المواقع (المحافظات ← المراكز ← البلاد)
    ============================================================ */
-.tree-wrap { overflow-x: auto; }
+.tree-wrap { overflow: visible; }
+/* الجدول ده جوه صفحة مش جوه حاوية تمرير: الرأس الملزوق بتاع الجداول
+   كان بيقف في نص الشجرة ويغطي الصفوف — هنا رأس ثابت في مكانه. */
+.tree-wrap .tree-table thead th { position: static; }
 .tree-table { table-layout: auto; }
 .tree-table th, .tree-table td { vertical-align: middle; }
 .tree-table .tree-count-col { width: 9rem; white-space: nowrap; color: var(--muted, #6b7280); }
@@ -604,7 +607,7 @@
   color: var(--muted, #6b7280);
 }
 .tree-indent { display: inline-block; width: 1.35rem; }
-.tree-indent--two { width: 2.7rem; }
+.tree-indent--two { width: 4.6rem; }
 .tree-name { display: inline-block; }
 .tree-name--governorate { font-weight: 700; }
 .tree-name--center { font-weight: 600; }
@@ -624,3 +627,4 @@
 .carrier-vehicles-table input { width: 100%; }
 .carrier-vehicles-table .col-status { width: 8rem; }
 .carrier-vehicles-table .col-actions { width: 1%; white-space: nowrap; }
+

@@ -4607,7 +4607,7 @@ def generate_recurring_journals(*, today=None, company=None, template_ids=None, 
     """
     from .models import JournalEntry, RecurringJournalTemplate
 
-    day = today or timezone.localdate()
+    day = today or clock_today()
     templates = RecurringJournalTemplate.objects.filter(is_active=True).select_related("company", "branch")
     if company is not None:
         templates = templates.filter(company=company)

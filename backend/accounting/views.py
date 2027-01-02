@@ -3,7 +3,6 @@
 import datetime
 
 from core.document_guards import assert_not_treasury_linked
-from django.utils import timezone
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
 from rest_framework.filters import SearchFilter
@@ -13,6 +12,7 @@ from rest_framework.views import APIView
 from audit.history import DocumentHistoryMixin
 from audit.services import audit_changes, audit_values, log_action, log_model_change
 from core.cache_utils import TRIAL_BALANCE_TTL, trial_balance_cache_key
+from core.clock import today as clock_today
 from core.confirmations import coerce_confirm_flag
 from core.list_filters import filter_by_date_range, filter_by_status
 from core.models import Company
@@ -56,7 +56,6 @@ from .services import (
 from cost_centers.models import CostCenter
 from django.db import transaction
 from django.db.models import Q
-from core.clock import today as clock_today
 
 
 class ChartOfAccountViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
@@ -904,7 +903,7 @@ class RecurringJournalTemplateViewSet(CompanyScopedMixin, viewsets.ModelViewSet)
         """توليد قيود هذا القالب المستحقة حتى تاريخ (أو اليوم)."""
         template = self.get_object()
         raw_date = request.data.get("date")
-        today = datetime.date.fromisoformat(raw_date) if raw_date else timezone.localdate()
+        today = datetime.date.fromisoformat(raw_date) if raw_date else clock_today()
         result = generate_recurring_journals(
             today=today,
             company=self.get_company(),

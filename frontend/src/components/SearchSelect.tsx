@@ -92,6 +92,20 @@ export function SearchSelect({
   const listRef = useRef<HTMLDivElement | null>(null);
   // بعد الاختيار نُعيد التركيز لنفس الخانة؛ لا نفتح القائمة تاني بسببها.
   const justChose = useRef(false);
+  // مؤقّت إغلاق القايمة بعد فقد التركيز. لازم يتشال عند الـunmount: مؤقّت
+  // سايب بعد ما الشاشة تقفل بيضرب على window بعد ما بيئة الاختبار (jsdom)
+  // تتشال، فيطلع ReferenceError: window is not defined ويفشل الرن كله.
+  const blurTimer = useRef<number | null>(null);
+
+  useEffect(
+    () => () => {
+      if (blurTimer.current !== null) {
+        window.clearTimeout(blurTimer.current);
+        blurTimer.current = null;
+      }
+    },
+    [],
+  );
 
   const fieldLabel = ariaLabel ?? label ?? "";
   const selected = options.find((option) => option.value === value) ?? null;
@@ -261,7 +275,9 @@ export function SearchSelect({
       onKeyDown={onKeyDown}
       onBlur={() => {
         // تأخير بسيط حتى يلحق النقر على الخيار قبل الإغلاق.
-        window.setTimeout(() => {
+        if (blurTimer.current !== null) window.clearTimeout(blurTimer.current);
+        blurTimer.current = window.setTimeout(() => {
+          blurTimer.current = null;
           setOpen(false);
           setTyping(false);
           setQuery("");

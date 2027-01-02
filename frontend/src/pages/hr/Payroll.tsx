@@ -544,7 +544,6 @@ export default function PayrollPage() {
                               { key: "c1", header: "العنصر", render: (line) => <>{line.code_snapshot} — {line.name_snapshot}</> },
                               { key: "c2", header: "النوع", render: (line) => KIND_LABELS[line.kind_snapshot] ?? line.kind_snapshot },
                               { key: "c3", header: "المبلغ", numeric: true, render: (line) => fmtMoney(line.amount) },
-                              { key: "c4", header: "ملاحظة", render: (line) => (line.display_only ? "عرض فقط" : "—") },
                               {
                                 key: "c5",
                                 header: "إجراء",

@@ -132,7 +132,10 @@ export default function BonusRunsPage() {
   const [newLineAmount, setNewLineAmount] = useState("");
   // «مكافأة فردية»: سجل مكافأة لموظف واحد (EmployeeBonus) — نفس مكان
   // المكافأة في الشاشة، بدل فورم كان مكررًا داخل كارت الموظف (قرار أحمد ٢٦/١٢).
+  // أكثر من موظف في عملية واحدة (طلب أحمد ٦:٣٨ م): المبلغ والتاريخ والسبب
+  // مرة واحدة، وكل موظف يتسجل له مستند مستقل في السجل.
   const [singleEmployee, setSingleEmployee] = useState("");
+  const [singleEmployees, setSingleEmployees] = useState<number[]>([]);
   const [singleAmount, setSingleAmount] = useState("");
   const [singleDate, setSingleDate] = useState("");
   const [singleReason, setSingleReason] = useState("");
@@ -152,16 +155,40 @@ export default function BonusRunsPage() {
   const submitSingleBonus = (e: FormEvent) => {
     e.preventDefault();
     setSingleSaved(null);
+    if (singleEmployees.length === 0) {
+      setError("اختر موظفًا واحدًا على الأقل.");
+      return;
+    }
     void run(async () => {
-      await apiPost("/hr/employee-bonuses/", {
-        employee: Number(singleEmployee),
-        bonus_date: singleDate,
-        amount: Number(singleAmount),
-        reason: singleReason,
-      });
-      setSingleSaved(`اتسجلت مكافأة ${singleAmount} للموظف المختار.`);
-      setSingleAmount("");
-      setSingleReason("");
+      // مستند لكل موظف على حدة — لا مستند واحد مجمّع، عشان التقارير
+      // والطباعة لكل واحد تطلع صح (طلب أحمد ٦:٣٨ م).
+      let saved = 0;
+      const failed: string[] = [];
+      for (const id of singleEmployees) {
+        try {
+          await apiPost("/hr/employee-bonuses/", {
+            employee: id,
+            bonus_date: singleDate,
+            amount: Number(singleAmount),
+            reason: singleReason,
+          });
+          saved += 1;
+        } catch {
+          const emp = (employees.data ?? []).find((item) => item.id === id);
+          failed.push(emp ? emp.full_name_ar : String(id));
+        }
+      }
+      setSingleSaved(
+        failed.length === 0
+          ? `اتسجلت ${saved} مكافأة — مستند مستقل لكل موظف.`
+          : `اتسجل ${saved} وفشل ${failed.length}: ${failed.join(" · ")}`,
+      );
+      if (failed.length === 0) {
+        setSingleEmployees([]);
+        setSingleAmount("");
+        setSingleReason("");
+      }
+      setReloadKey((key) => key + 1);
     });
   };
 
@@ -494,19 +521,62 @@ export default function BonusRunsPage() {
                 الحجم، والبحث جواها بالكود أو الاسم. */}
             <SearchSelect
               label="الموظف"
-              required
               value={singleEmployee}
-              onChange={setSingleEmployee}
+              onChange={(next) => {
+                if (!next) {
+                  setSingleEmployee("");
+                  return;
+                }
+                const id = Number(next);
+                setSingleEmployees((ids) => (ids.includes(id) ? ids : [...ids, id]));
+                setSingleEmployee("");
+              }}
               placeholder="اكتب اسم الموظف أو كوده"
               emptyLabel="— اختر الموظف —"
               options={(employees.data ?? [])
                 .filter((emp) => emp.status === "active")
                 .map((emp) => ({
                   value: String(emp.id),
-                  label: `${emp.code} — ${emp.full_name_ar}`,
+                  label: emp.full_name_ar,
                   code: emp.code,
                 }))}
             />
+            {singleEmployees.length > 0 && (
+              <div className="field" style={{ gridColumn: "1 / -1" }}>
+                <span>الموظفون المختارون ({singleEmployees.length})</span>
+                <div style={{ display: "flex", flexWrap: "wrap", gap: "0.4rem", marginTop: "0.35rem" }}>
+                  {singleEmployees.map((id) => {
+                    const emp = (employees.data ?? []).find((item) => item.id === id);
+                    const name = emp ? `${emp.code} — ${emp.full_name_ar}` : String(id);
+                    return (
+                      <span
+                        key={id}
+                        className="chip"
+                        style={{
+                          display: "inline-flex",
+                          alignItems: "center",
+                          gap: "0.35rem",
+                          padding: "0.2rem 0.55rem",
+                          border: "1px solid var(--border, #d0d5dd)",
+                          borderRadius: "999px",
+                          fontSize: "0.85rem",
+                        }}
+                      >
+                        {name}
+                        <button
+                          type="button"
+                          aria-label={`إزالة ${emp ? emp.full_name_ar : id}`}
+                          onClick={() => setSingleEmployees((ids) => ids.filter((item) => item !== id))}
+                          style={{ border: "none", background: "transparent", cursor: "pointer", padding: 0 }}
+                        >
+                          ✕
+                        </button>
+                      </span>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
             <label className="field">
               <span>المبلغ *</span>
               <input type="number" step="0.01" min="0" value={singleAmount}

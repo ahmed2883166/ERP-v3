@@ -40,6 +40,8 @@ SUBPAGES = {
     # بيكررها في مجموعة «التقارير» العليا.
     "/hr/holiday-allowances",
     "/reports/bonus-report",
+    "/reports/overtime-sheet",  # كشف الإضافي — من تاب التقارير
+    "/reports/allowance-sheet",  # كشف الجمع — من تاب التقارير
     "/reports/insurance-wage-report",
     "/reports/payroll-cycle-report",
     "/reports/salary-increase-report",

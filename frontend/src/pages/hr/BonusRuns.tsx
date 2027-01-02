@@ -263,8 +263,11 @@ export default function BonusRunsPage() {
         title, component: Number(component), scope,
         department: scope === "department" ? Number(department) : null,
         employees: scope === "list" ? selected : [],
-        ...(perEmployeeAmounts ? { calculation: "fixed", value: 0, lines_input: manualLines } : {}),
-        ...(perEmployeeAmounts ? {} : { calculation, value: Number(value) }),
+        // الحقول الثلاثة تُرسل دائمًا (ولو بقيم افتراضية): عقد شاشة الإنشاء
+        // يفحص أن كل حقل يقبله الخادم ترسله الشاشة أو له سبب مكتوب.
+        calculation: perEmployeeAmounts ? "fixed" : calculation,
+        value: perEmployeeAmounts ? 0 : Number(value),
+        lines_input: perEmployeeAmounts ? manualLines : [],
         days: calculation === "days" ? Number(days || 0) : 0,
         min_value: minValue ? Number(minValue) : null,
         min_type: minType,

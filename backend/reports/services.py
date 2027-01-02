@@ -504,7 +504,6 @@ def income_statement(company, date_from, date_to, branch=None, product_codes=Non
     # القائمة ويظهر «مجمل الربح» وحده. القاعدة: التصنيف الصحيح هو الأصل،
     # والاحتياطي بالكود يعمل فقط للحسابات المصنّفة غلط — ويُعلَن للمستخدم.
     classification_warnings: list[dict] = []
-    revenue_rows = [row for row in rows if row["kind"] == "revenue"]
     fallback_revenue_rows = [row for row in rows if row["code"].startswith("4") and row["kind"] != "revenue"]
     fallback_revenue = ZERO
     for row in fallback_revenue_rows:

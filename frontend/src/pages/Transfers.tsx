@@ -25,6 +25,7 @@ import { Button } from "../components/Button";
 import { RowActions } from "../components/RowActions";
 import { EmptyState } from "../components/EmptyState";
 import { resolveDefaultBranch } from "../hooks/useDefaultBranch";
+import { SearchSelect } from "../components/SearchSelect";
 
 // تحويل مخزون: خطوة واحدة (ترحيل مباشر) أو خطوتان — شحن إلى مخزن
 // عابر «في الطريق» ثم تأكيد استلام الوجهة كليًا أو جزئيًا؛ النقص
@@ -294,24 +295,29 @@ export default function TransfersPage() {
                 <span>إلى فرع *</span>
                 {branchOptions(toBranch, setToBranch)}
               </label>
-              <label className="field">
-                <span>مخزن المصدر</span>
-                <select value={fromWarehouse} onChange={(e) => setFromWarehouse(e.target.value)}>
-                  <option value="">— المخزن الافتراضي للفرع —</option>
-                  {(fromWarehouses.data ?? []).map((w) => (
-                    <option key={w.id} value={String(w.id)}>{w.name}</option>
-                  ))}
-                </select>
-              </label>
-              <label className="field">
-                <span>مخزن الوجهة</span>
-                <select value={toWarehouse} onChange={(e) => setToWarehouse(e.target.value)}>
-                  <option value="">— المخزن الافتراضي للفرع —</option>
-                  {(toWarehouses.data ?? []).map((w) => (
-                    <option key={w.id} value={String(w.id)}>{w.name}</option>
-                  ))}
-                </select>
-              </label>
+              {/* بحث بالكتابة بدل السكرول (قرار أحمد ٥:٤٧ م): نفس الخانة. */}
+              <SearchSelect
+                label="مخزن المصدر"
+                value={fromWarehouse}
+                onChange={setFromWarehouse}
+                placeholder="اكتب اسم المخزن"
+                emptyLabel="— المخزن الافتراضي للفرع —"
+                options={(fromWarehouses.data ?? []).map((w) => ({
+                  value: String(w.id),
+                  label: w.name,
+                }))}
+              />
+              <SearchSelect
+                label="مخزن الوجهة"
+                value={toWarehouse}
+                onChange={setToWarehouse}
+                placeholder="اكتب اسم المخزن"
+                emptyLabel="— المخزن الافتراضي للفرع —"
+                options={(toWarehouses.data ?? []).map((w) => ({
+                  value: String(w.id),
+                  label: w.name,
+                }))}
+              />
               <label className="field">
                 <span>التاريخ *</span>
                 <DateInput value={transferDate} onChange={(v) => setTransferDate(v)} required />

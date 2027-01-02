@@ -200,6 +200,24 @@ class ActivateActivityView(APIView):
         return Response({"ok": True, "activity": activity})
 
 
+class InactiveMenuPathsView(APIView):
+    """GET /api/modules/inactive-menus/ — مسارات شاشات الموديولات غير المفعّلة.
+
+    التوجيه فقط: الواجهة تحوّل الزائر لصفحة «النشاط غير مفعّل» بدل عرض شاشة
+    فاضية يرد عليها الـAPI بـ403.
+    """
+
+    required_permission = ("core", "view")
+
+    def get(self, request):
+        from modules.services import get_inactive_menu_paths
+
+        company = _resolve_company(request)
+        if company is None:
+            return Response([])
+        return Response(get_inactive_menu_paths(company))
+
+
 class MyMenusView(APIView):
     """قوائم التنقل للمستخدم من موديولات شركته المفعّلة: GET ?company=<id>
 

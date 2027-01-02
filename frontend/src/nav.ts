@@ -935,6 +935,24 @@ export function modulesForPath(path: string, menus: MenuItem[]): string[] {
   return best ? best.modules : [];
 }
 
+/** موديول غير مفعّل يخص هذا المسار — للتوجيه بدل شاشة فاضية ترد 403. */
+export function inactiveModuleForPath(
+  path: string,
+  inactive: { path: string; module: string; label_ar?: string }[],
+): { module: string; label_ar?: string } | null {
+  const clean = path.replace(/\/+$/, "") || "/";
+  let best: { len: number; module: string; label_ar?: string } | null = null;
+  for (const item of inactive) {
+    const menuPath = (item.path || "").replace(/\/+$/, "") || "/";
+    if (clean === menuPath || clean.startsWith(`${menuPath}/`)) {
+      if (!best || menuPath.length > best.len) {
+        best = { len: menuPath.length, module: item.module, label_ar: item.label_ar };
+      }
+    }
+  }
+  return best ? { module: best.module, label_ar: best.label_ar } : null;
+}
+
 export function moduleForPath(path: string, menus: MenuItem[]): string | null {
   const clean = path.replace(/\/+$/, "") || "/";
   let best: { len: number; module: string } | null = null;

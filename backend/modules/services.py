@@ -427,3 +427,34 @@ def get_company_menus(company, user=None):
 def is_module_active(company, code: str) -> bool:
     """هل موديول معيّن مفعّل لهذه الشركة؟"""
     return CompanyModule.objects.filter(company=company, module__code=code, is_active=True).exists()
+
+
+def get_inactive_menu_paths(company):
+    """مسارات شاشات موديولات غير مفعّلة في الشركة — للتوجيه في الواجهة.
+
+    القائمة لا ترسل شاشات الموديولات المفعّلة، فمن يفتح رابطًا مباشرًا لشاشة
+    موديول غير مفعّل كانت الشاشة تُعرض فارغة وبانر «الوحدة غير مفعّلة» من
+    رد الـAPI. الواجهة تحتاج تعرف أن المسار ده يخص موديولًا غير مفعّل
+    لتحوّل الزائر إلى صفحة واضحة بدل شاشة فاضية.
+
+    ترجع المسارات فقط (بلا بيانات) — معلومة توجيه، لا محتوى.
+    """
+    if company is None:
+        return []
+    active_codes = {module.code for module in get_active_modules(company)}
+    purchased = {code for code in (getattr(company, "activities", None) or []) if code}
+    paths = []
+    seen = set()
+    for code, entry in REGISTRY_BY_CODE.items():
+        if code in active_codes:
+            continue
+        module = Module.objects.filter(code=code).first()
+        if module is not None and not _module_menus_visible(company, module, purchased):
+            continue
+        for menu in entry.get("menus") or []:
+            path = menu.get("path") or ""
+            if not path or path in seen:
+                continue
+            seen.add(path)
+            paths.append({"path": path, "module": code, "label_ar": menu.get("label_ar", "")})
+    return paths

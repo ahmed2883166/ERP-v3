@@ -41,6 +41,7 @@ class SameDocumentTwiceTests(TestCase):
         )
 
     def test_income_statement_counts_two_documents_with_the_same_reference(self):
+        """تكرار المرجع: مستندان فعلًا بنفس المرجع يُحسبان مرتين لا مرة."""
         revenue = ChartOfAccount.objects.create(
             company=self.company, code="4988", name_ar="إيراد متكرر", kind=ChartOfAccount.Kind.REVENUE
         )
@@ -51,6 +52,7 @@ class SameDocumentTwiceTests(TestCase):
         self.assertEqual(Decimal(result["revenue"]), Decimal("1400.00"))
 
     def test_balance_sheet_stays_balanced_with_a_repeated_document(self):
+        """تكرار المستند: الميزانية تفضل متوازنة بعد مستند مكرر المرجع."""
         revenue = ChartOfAccount.objects.create(
             company=self.company, code="4989", name_ar="إيراد متكرر ٢", kind=ChartOfAccount.Kind.REVENUE
         )
@@ -108,6 +110,7 @@ class DuplicateBonusRunSheetTests(TestCase):
         return run, employee
 
     def test_two_runs_with_the_same_title_keep_their_own_rows(self):
+        """تكرار الدورة: دورتان بنفس العنوان تحتفظ كل واحدة بصفوفها."""
         first, first_employee = self._run("مكافأة ديسمبر", "1000")
         second, second_employee = self._run("مكافأة ديسمبر", "250")
         first_sheet = bonus_signature_sheet(self.company, run_id=first.pk)

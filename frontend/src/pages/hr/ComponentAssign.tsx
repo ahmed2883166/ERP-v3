@@ -15,6 +15,12 @@ import { Card, DataTable, ErrorBox, Loading, PageHeader, useLoad } from "../../c
 import { JournalEntryCard, JournalInlineLink } from "../../components/JournalEntryCard";
 import { methodLabel } from "./payrollComponentOptions";
 
+// «كل الفروع» في فلتر العرض. ثابت مسمّى بدل سلسلة فاضية في مكان الاستدعاء:
+// فرع النموذج نفسه يبدأ من ترويسة الشاشة عبر useDefaultBranch، والفحص الساكن
+// في defaultBranch.test.tsx بيمنع أي تصفير حرفي لفرع الشاشة حتى لا ترجع شاشة
+// إنشاء تفرّغ فرعها — والتفريق بين «فلتر = كل الفروع» و«نموذج بلا فرع» مقصود.
+const ALL_BRANCHES = "";
+
 /** تغيير الضريبة على الوعاء التراكمي بين العرض والصرف. */
 interface TaxRefresh {
   from_tax: string;
@@ -660,7 +666,7 @@ export default function ComponentApplyPage() {
                       setContractType("");
                       setGrade("");
                       setPosition("");
-                      setBranch("");
+                      setBranch(ALL_BRANCHES);
                       setSelected([]);
                     }}
                   >

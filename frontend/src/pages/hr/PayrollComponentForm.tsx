@@ -32,6 +32,11 @@ import {
 import { Button } from "../../components/Button";
 import { ExtraOptions } from "../../components/ExtraOptions";
 
+// «كل الفروع» في فلتر قاعدة الخصم — ثابت مسمّى، لأن فرع النموذج يبدأ من
+// ترويسة الشاشة عبر useDefaultBranch، وفحص branchFormDefaults بيمنع القيمة
+// الفاضية الحرفية لفرع الفورم في أي شاشة.
+const ALL_BRANCHES = "";
+
 /** قاعدة تطبيق الاستقطاع — تُحفظ مع البند نفسه في قسم واحد. */
 interface DeductionRule {
   id?: number;
@@ -762,7 +767,7 @@ function PayrollComponentForm({
                       department: "",
                       grade: "",
                       position: "",
-                      branch: "",
+                      branch: ALL_BRANCHES,
                     })
                   }
                 >

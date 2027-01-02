@@ -2,6 +2,7 @@ import { useMemo, useState, type FormEvent } from "react";
 import { ListFilters } from "../../components/ListFilters";
 import { apiDelete, apiGet, apiPatch, apiPost, companyIdOf, fmtMoney } from "../../api";
 import { useAuth } from "../../auth";
+import { cityLabel } from "./cityLabel";
 import { Card, DataTable, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
 import { Button } from "../../components/Button";
 import { JournalEntryCard, JournalInlineLink } from "../../components/JournalEntryCard";
@@ -132,7 +133,7 @@ export function ShipmentsPage() {
   const [page, setPage] = useState(0);
 
   const options: Options = {
-    cities: (cities.data ?? []).map((c) => ({ id: c.id, name: c.name })),
+    cities: (cities.data ?? []).map((c) => ({ id: c.id, name: cityLabel(c) })),
     products: (products.data ?? []).map((p) => ({ id: p.id, name: p.name, tax_rate: p.tax_rate })),
     customers: (customers.data ?? []).map((c) => ({ id: c.id, name: c.name })),
   };

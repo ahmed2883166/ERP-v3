@@ -22,6 +22,7 @@ import { JournalEntryCard, JournalInlineLink } from "../../components/JournalEnt
 import { AttachmentsCard } from "../../components/Attachments";
 import { ListFilters, useDebouncedValue } from "../../components/ListFilters";
 import { SearchSelect } from "../../components/SearchSelect";
+import { cityLabel } from "./cityLabel";
 import { Card, CreatePermissionNotice, ErrorBox, Loading, PageHeader, StatusBadge, useLoad, type BadgeTone, CreateLink } from "../../components/ui";
 import { Button } from "../../components/Button";
 import { SectionTabPanel, SectionTabs } from "../../components/SectionTabs";
@@ -594,7 +595,7 @@ export function RoutePricesPage() {
   return <div><PageHeader title="أسعار خطوط السير وبيانات الشركات" subtitle="لكل شركة أسعارها ومندوبها وبنود إضافات وخصومات فاتورتها؛ الأسعار القديمة تبقى محفوظة ولا تغيّر بوالص سابقة." /><ErrorBox message={error} />{notice && <div className="success-box">{notice}</div>}
     <Card title={priceEdit !== null ? "تعديل سعر خط" : "سعر خط جديد"}><form className="form-grid" onSubmit={(e) => void submit(e, "/logistics/route-prices/", { ...price, branch: price.branch ? Number(price.branch) : null, shipper: Number(price.shipper), from_city: price.from_city ? Number(price.from_city) : null, to_city: price.to_city ? Number(price.to_city) : null, effective_to: price.effective_to || null }, "تم حفظ سعر الخط", async () => prices.setData(await apiGet(`/logistics/route-prices/?company=${common.companyId ?? 0}`)), priceEdit)}>
       <Select label="الشركة" required value={price.shipper} onChange={(v) => setPrice({ ...price, shipper: v })} options={common.customers.data ?? []} /><Select label="الفرع" value={price.branch} onChange={(v) => setPrice({ ...price, branch: v })} options={common.branches.data ?? []} />
-      <Select label="من (بلد)" required value={price.from_city} onChange={(v) => setPrice({ ...price, from_city: v })} options={(common.cities.data ?? []).map((c) => ({ id: c.id, name: c.name }))} /><Select label="إلى (بلد)" required value={price.to_city} onChange={(v) => setPrice({ ...price, to_city: v })} options={(common.cities.data ?? []).map((c) => ({ id: c.id, name: c.name }))} />
+      <Select label="من (بلد)" required value={price.from_city} onChange={(v) => setPrice({ ...price, from_city: v })} options={(common.cities.data ?? []).map((c) => ({ id: c.id, name: cityLabel(c) }))} /><Select label="إلى (بلد)" required value={price.to_city} onChange={(v) => setPrice({ ...price, to_city: v })} options={(common.cities.data ?? []).map((c) => ({ id: c.id, name: cityLabel(c) }))} />
       <Field label="نوع العربية" value={price.vehicle_type} onChange={(v) => setPrice({ ...price, vehicle_type: v })} /><Field label="السعر" required type="number" value={price.price} onChange={(v) => setPrice({ ...price, price: v })} />
       <DateField label="ساري من" value={price.effective_from} onChange={(v) => setPrice({ ...price, effective_from: v })} /><DateField label="ساري إلى" value={price.effective_to} onChange={(v) => setPrice({ ...price, effective_to: v })} />
       <Button plain type="submit" className="btn btn-primary" disabled={priceEdit !== null ? !canEdit : !canCreate}>{priceEdit !== null ? "حفظ التعديل" : "حفظ السعر"}</Button>

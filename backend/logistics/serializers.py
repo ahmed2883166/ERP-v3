@@ -214,9 +214,7 @@ class CenterSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSeriali
             name = self.instance.name
         normalized = normalize_city_name(name)
         if company is not None and normalized:
-            duplicates = Center.objects.filter(
-                company=company, governorate=governorate, normalized_name=normalized
-            )
+            duplicates = Center.objects.filter(company=company, governorate=governorate, normalized_name=normalized)
             if self.instance is not None:
                 duplicates = duplicates.exclude(pk=self.instance.pk)
             existing = duplicates.first()
@@ -271,14 +269,19 @@ class CitySerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelSerialize
             name = self.instance.name
         normalized = normalize_city_name(name)
         company = self._company()
+        center = attrs.get("center", getattr(self.instance, "center", None) if self.instance else None)
+        if center is not None:
+            _check(company, "center", center)
+        # التكرار يُرفض داخل المركز نفسه فقط: نفس اسم البلد في مركز آخر مسموح
+        # (قرار أحمد ٢ يناير) — والقائمة تعرض محافظة ← مركز ← بلد فيميّزها المستخدم.
         if company is not None and normalized:
-            duplicates = City.objects.filter(company=company, normalized_name=normalized)
+            duplicates = City.objects.filter(company=company, center=center, normalized_name=normalized)
             if self.instance is not None:
                 duplicates = duplicates.exclude(pk=self.instance.pk)
             existing = duplicates.first()
             if existing is not None:
                 raise serializers.ValidationError(
-                    {"name": f"البلد «{existing.name}» موجود بالفعل في القائمة — لا يُضاف مرتين."}
+                    {"name": f"البلد «{existing.name}» موجود بالفعل في نفس المركز — لا يُضاف مرتين فيه."}
                 )
         return attrs
 
@@ -510,9 +513,7 @@ class OwnerProfileSerializer(CompanyScopedRelatedFieldsMixin, serializers.ModelS
         center = attrs.get("center", getattr(self.instance, "center", None) if self.instance else None)
         city = attrs.get("city", getattr(self.instance, "city", None) if self.instance else None)
         if center is not None and city is not None:
-            raise serializers.ValidationError(
-                {"city": "اختر المركز أو البلد، لا الاثنين معًا."}
-            )
+            raise serializers.ValidationError({"city": "اختر المركز أو البلد، لا الاثنين معًا."})
         _check(company, "center", center)
         _check(company, "city", city)
         carrier_name = attrs.pop("carrier_name", None)

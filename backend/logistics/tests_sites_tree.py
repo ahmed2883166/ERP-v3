@@ -86,6 +86,23 @@ class SitesTreeTests(LogisticsBase):
         self.assertEqual(self.add_center(second, "طنطا").status_code, 201)
         self.assertEqual(Center.objects.filter(company=self.company).count(), 2)
 
+    def test_same_city_name_allowed_in_two_centers(self):
+        """قرار ٢ يناير: نفس اسم البلد في مركزين مختلفين مسموح، وفي المركز نفسه مرفوض."""
+        gov = self.add_gov().data["id"]
+        tanta = self.add_center(gov, "طنطا").data["id"]
+        mahalla = self.add_center(gov, "المحلة").data["id"]
+        self.assertEqual(self.add_city("كفر", tanta).status_code, 201)
+        self.assertEqual(self.add_city("كفر", mahalla).status_code, 201)
+        self.assertEqual(City.objects.filter(company=self.company, name="كفر").count(), 2)
+        duplicate = self.add_city("كفر", tanta)
+        self.assertEqual(duplicate.status_code, 400, duplicate.content)
+        self.assertIn("نفس المركز", str(duplicate.data))
+        self.assertEqual(City.objects.filter(company=self.company, name="كفر").count(), 2)
+
+    def test_city_without_center_stays_unique_across_the_company(self):
+        self.assertEqual(self.add_city("المحلة").status_code, 201)
+        self.assertEqual(self.add_city("المحله").status_code, 400)
+
     def test_center_must_belong_to_same_company(self):
         from core.services import create_company_with_setup
 

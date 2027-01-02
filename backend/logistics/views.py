@@ -425,9 +425,13 @@ class OwnerProfileViewSet(CompanyScopedMixin, viewsets.ModelViewSet):
     الوحيد في النظام (Company.Country) عبر إجراء countries أدناه.
     """
 
-    queryset = OwnerProfile.objects.select_related(
-        "owner", "center", "center__governorate", "city", "city__center", "city__center__governorate"
-    ).prefetch_related("owner__vehicles").all()
+    queryset = (
+        OwnerProfile.objects.select_related(
+            "owner", "center", "center__governorate", "city", "city__center", "city__center__governorate"
+        )
+        .prefetch_related("owner__vehicles")
+        .all()
+    )
     serializer_class = OwnerProfileSerializer
     permission_map = {**BASE, "countries": READ}
     filter_backends = [SearchFilter]

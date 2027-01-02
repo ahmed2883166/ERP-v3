@@ -52,10 +52,15 @@ class City(models.Model):
         verbose_name = "بلد"
         verbose_name_plural = "أسماء البلاد"
         ordering = ["name"]
+        # التفرّد داخل المركز لا على مستوى الشركة (قرار أحمد ٢ يناير): «كفر»
+        # أو «المنصورة» قد يتكرر في محافظتين، والقائمة تعرض محافظة ← مركز ← بلد
+        # فالمستخدم يميّز بينهم. البلدان بلا مركز تبقى فريدة على مستوى الشركة
+        # (nulls_distinct=False) فلا تدخل قائمتان لنفس الاسم بلا مركز.
         constraints = [
             models.UniqueConstraint(
-                fields=["company", "normalized_name"],
-                name="uniq_city_company_normalized",
+                fields=["company", "center", "normalized_name"],
+                name="uniq_city_center_normalized",
+                nulls_distinct=False,
             ),
         ]
 

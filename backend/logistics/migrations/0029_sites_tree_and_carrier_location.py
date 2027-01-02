@@ -5,76 +5,131 @@ from django.db import migrations, models
 
 
 class Migration(migrations.Migration):
-
     dependencies = [
-        ('core', '0035_user_theme_oracle'),
-        ('logistics', '0028_ownerprofile_freeze_date_and_more'),
+        ("core", "0035_user_theme_oracle"),
+        ("logistics", "0028_ownerprofile_freeze_date_and_more"),
     ]
 
     operations = [
         migrations.AddField(
-            model_name='ownerprofile',
-            name='city',
-            field=models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, related_name='owner_profiles', to='logistics.city', verbose_name='البلد'),
+            model_name="ownerprofile",
+            name="city",
+            field=models.ForeignKey(
+                blank=True,
+                null=True,
+                on_delete=django.db.models.deletion.SET_NULL,
+                related_name="owner_profiles",
+                to="logistics.city",
+                verbose_name="البلد",
+            ),
         ),
         migrations.AlterField(
-            model_name='ownerprofile',
-            name='membership_type',
-            field=models.CharField(choices=[('MEMBER', 'عضو'), ('NON_MEMBER', 'غير عضو'), ('CONTRACTOR', 'مقاول'), ('ASSOCIATION', 'جمعية')], default='NON_MEMBER', max_length=16, verbose_name='نوع العضوية'),
+            model_name="ownerprofile",
+            name="membership_type",
+            field=models.CharField(
+                choices=[
+                    ("MEMBER", "عضو"),
+                    ("NON_MEMBER", "غير عضو"),
+                    ("CONTRACTOR", "مقاول"),
+                    ("ASSOCIATION", "جمعية"),
+                ],
+                default="NON_MEMBER",
+                max_length=16,
+                verbose_name="نوع العضوية",
+            ),
         ),
         migrations.CreateModel(
-            name='Center',
+            name="Center",
             fields=[
-                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
-                ('name', models.CharField(max_length=128, verbose_name='اسم المركز')),
-                ('normalized_name', models.CharField(editable=False, max_length=128, verbose_name='الاسم المطبَّع')),
-                ('is_active', models.BooleanField(default=True, verbose_name='نشط')),
-                ('created_at', models.DateTimeField(auto_now_add=True, verbose_name='تاريخ الإنشاء')),
-                ('company', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='centers', to='core.company', verbose_name='الشركة')),
+                ("id", models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name="ID")),
+                ("name", models.CharField(max_length=128, verbose_name="اسم المركز")),
+                ("normalized_name", models.CharField(editable=False, max_length=128, verbose_name="الاسم المطبَّع")),
+                ("is_active", models.BooleanField(default=True, verbose_name="نشط")),
+                ("created_at", models.DateTimeField(auto_now_add=True, verbose_name="تاريخ الإنشاء")),
+                (
+                    "company",
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.CASCADE,
+                        related_name="centers",
+                        to="core.company",
+                        verbose_name="الشركة",
+                    ),
+                ),
             ],
             options={
-                'verbose_name': 'مركز',
-                'verbose_name_plural': 'المراكز',
-                'ordering': ['governorate__name', 'name'],
+                "verbose_name": "مركز",
+                "verbose_name_plural": "المراكز",
+                "ordering": ["governorate__name", "name"],
             },
         ),
         migrations.AddField(
-            model_name='city',
-            name='center',
-            field=models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, related_name='cities', to='logistics.center', verbose_name='المركز'),
+            model_name="city",
+            name="center",
+            field=models.ForeignKey(
+                blank=True,
+                null=True,
+                on_delete=django.db.models.deletion.SET_NULL,
+                related_name="cities",
+                to="logistics.center",
+                verbose_name="المركز",
+            ),
         ),
         migrations.AddField(
-            model_name='ownerprofile',
-            name='center',
-            field=models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.SET_NULL, related_name='owner_profiles', to='logistics.center', verbose_name='المركز'),
+            model_name="ownerprofile",
+            name="center",
+            field=models.ForeignKey(
+                blank=True,
+                null=True,
+                on_delete=django.db.models.deletion.SET_NULL,
+                related_name="owner_profiles",
+                to="logistics.center",
+                verbose_name="المركز",
+            ),
         ),
         migrations.CreateModel(
-            name='Governorate',
+            name="Governorate",
             fields=[
-                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
-                ('name', models.CharField(max_length=128, verbose_name='اسم المحافظة')),
-                ('normalized_name', models.CharField(editable=False, max_length=128, verbose_name='الاسم المطبَّع')),
-                ('is_active', models.BooleanField(default=True, verbose_name='نشط')),
-                ('created_at', models.DateTimeField(auto_now_add=True, verbose_name='تاريخ الإنشاء')),
-                ('company', models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='governorates', to='core.company', verbose_name='الشركة')),
+                ("id", models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name="ID")),
+                ("name", models.CharField(max_length=128, verbose_name="اسم المحافظة")),
+                ("normalized_name", models.CharField(editable=False, max_length=128, verbose_name="الاسم المطبَّع")),
+                ("is_active", models.BooleanField(default=True, verbose_name="نشط")),
+                ("created_at", models.DateTimeField(auto_now_add=True, verbose_name="تاريخ الإنشاء")),
+                (
+                    "company",
+                    models.ForeignKey(
+                        on_delete=django.db.models.deletion.CASCADE,
+                        related_name="governorates",
+                        to="core.company",
+                        verbose_name="الشركة",
+                    ),
+                ),
             ],
             options={
-                'verbose_name': 'محافظة',
-                'verbose_name_plural': 'المحافظات',
-                'ordering': ['name'],
+                "verbose_name": "محافظة",
+                "verbose_name_plural": "المحافظات",
+                "ordering": ["name"],
             },
         ),
         migrations.AddField(
-            model_name='center',
-            name='governorate',
-            field=models.ForeignKey(on_delete=django.db.models.deletion.CASCADE, related_name='centers', to='logistics.governorate', verbose_name='المحافظة'),
+            model_name="center",
+            name="governorate",
+            field=models.ForeignKey(
+                on_delete=django.db.models.deletion.CASCADE,
+                related_name="centers",
+                to="logistics.governorate",
+                verbose_name="المحافظة",
+            ),
         ),
         migrations.AddConstraint(
-            model_name='governorate',
-            constraint=models.UniqueConstraint(fields=('company', 'normalized_name'), name='uniq_governorate_company_normalized'),
+            model_name="governorate",
+            constraint=models.UniqueConstraint(
+                fields=("company", "normalized_name"), name="uniq_governorate_company_normalized"
+            ),
         ),
         migrations.AddConstraint(
-            model_name='center',
-            constraint=models.UniqueConstraint(fields=('company', 'governorate', 'normalized_name'), name='uniq_center_governorate_normalized'),
+            model_name="center",
+            constraint=models.UniqueConstraint(
+                fields=("company", "governorate", "normalized_name"), name="uniq_center_governorate_normalized"
+            ),
         ),
     ]

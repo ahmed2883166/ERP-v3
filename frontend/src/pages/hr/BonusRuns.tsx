@@ -35,6 +35,7 @@ import { DocumentHistoryPanel } from "../../components/DocumentHistory";
 import { Button } from "../../components/Button";
 import { labelOfStatus } from "../../labels";
 import { DateInput } from "../../components/DateInput";
+import { ExtraOptions } from "../../components/ExtraOptions";
 
 // دورات المكافآت المربوطة بالمرتبات (فجوة HR 8).
 
@@ -261,6 +262,10 @@ export default function BonusRunsPage() {
               </label>
             )}
             <label className="field"><span>القيمة *</span><input type="number" step="0.01" min="0" value={value} onChange={(e) => setValue(e.target.value)} required /></label>
+            {/* حدود المكافأة والفترة المستهدفة ثانوية: الفورم كان ٩ حقول في
+                صف واحد. الأساسي (العنوان · العنصر · النطاق · طريقة الاحتساب
+                · القيمة) ظاهر دايمًا، والباقي ورا «خيارات إضافية» (٢ يناير). */}
+            <ExtraOptions label="خيارات إضافية (حدود المكافأة والفترة المستهدفة)">
             <label className="field"><span>الحد الأدنى (اختياري)</span>
               <div style={{ display: "flex", gap: "0.4rem" }}>
                 <input type="number" step="0.01" min="0" value={minValue} onChange={(e) => setMinValue(e.target.value)} />
@@ -283,6 +288,7 @@ export default function BonusRunsPage() {
               <DateInput value={targetStart} onChange={setTargetStart} /></label>
             <label className="field"><span>نهاية الفترة المستهدفة</span>
               <DateInput value={targetEnd} onChange={setTargetEnd} /></label>
+            </ExtraOptions>
             {scope === "list" && (() => {
               const all = employees.data ?? [];
               // «مستحق» = من يقبله الخادم في الدورة (نشط/إجازة/إجازة بدون راتب)،

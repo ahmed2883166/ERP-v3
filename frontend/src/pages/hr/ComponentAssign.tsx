@@ -10,6 +10,7 @@ import { useDefaultBranch } from "../../hooks/useDefaultBranch";
 import { Button } from "../../components/Button";
 import { DateInput } from "../../components/DateInput";
 import { EmployeeChecklist } from "../../components/EmployeeChecklist";
+import { ExtraOptions } from "../../components/ExtraOptions";
 import { Card, DataTable, ErrorBox, Loading, PageHeader, useLoad } from "../../components/ui";
 import { JournalEntryCard, JournalInlineLink } from "../../components/JournalEntryCard";
 import { methodLabel } from "./payrollComponentOptions";
@@ -644,6 +645,29 @@ export default function ComponentApplyPage() {
                   ))}
                 </select>
               </label>
+              {/* فلترة زيادة (قرار ٢ يناير): نوع العقد والدرجة والمسمى والفرع
+                  مخفيين افتراضيًا — الشاشة كانت ١٢ حقلًا في ٣ صفوف. «كل
+                  الموظفين» يمسح الفلترة فترجع القائمة كاملة. */}
+              <ExtraOptions
+                label="فلتر"
+                activeCount={[contractType, grade, position, branch].filter(Boolean).length}
+                action={
+                  <Button
+                    variant="outline-secondary"
+                    size="sm"
+                    type="button"
+                    onClick={() => {
+                      setContractType("");
+                      setGrade("");
+                      setPosition("");
+                      setBranch("");
+                      setSelected([]);
+                    }}
+                  >
+                    كل الموظفين
+                  </Button>
+                }
+              >
               <label className="field">
                 <span>نوع العقد</span>
                 <select value={contractType} onChange={(e) => setContractType(e.target.value)}>
@@ -674,6 +698,7 @@ export default function ComponentApplyPage() {
                   {(branches.data ?? []).map((item) => <option key={item.id} value={String(item.id)}>{item.name}</option>)}
                 </select>
               </label>
+              </ExtraOptions>
               {scope === "department" && (
                 <label className="field">
                   <span>الإدارة *</span>

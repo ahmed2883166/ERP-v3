@@ -36,6 +36,7 @@ import { Button } from "../../components/Button";
 import { labelOfStatus } from "../../labels";
 import { DateInput } from "../../components/DateInput";
 import { ExtraOptions } from "../../components/ExtraOptions";
+import { SearchSelect } from "../../components/SearchSelect";
 
 // دورات المكافآت المربوطة بالمرتبات (فجوة HR 8).
 
@@ -489,17 +490,23 @@ export default function BonusRunsPage() {
       {!isNew && canCreate && (
         <Card title="مكافأة فردية">
           <form className="form-grid" onSubmit={submitSingleBonus}>
-            <label className="field">
-              <span>الموظف *</span>
-              <select value={singleEmployee} onChange={(e) => setSingleEmployee(e.target.value)} required>
-                <option value="">— اختر الموظف —</option>
-                {(employees.data ?? [])
-                  .filter((emp) => emp.status === "active")
-                  .map((emp) => (
-                    <option key={emp.id} value={String(emp.id)}>{emp.code} — {emp.full_name_ar}</option>
-                  ))}
-              </select>
-            </label>
+            {/* بحث بالكتابة بدل السكرول (قرار أحمد ٥:٤٧ م): نفس الخانة بنفس
+                الحجم، والبحث جواها بالكود أو الاسم. */}
+            <SearchSelect
+              label="الموظف"
+              required
+              value={singleEmployee}
+              onChange={setSingleEmployee}
+              placeholder="اكتب اسم الموظف أو كوده"
+              emptyLabel="— اختر الموظف —"
+              options={(employees.data ?? [])
+                .filter((emp) => emp.status === "active")
+                .map((emp) => ({
+                  value: String(emp.id),
+                  label: `${emp.code} — ${emp.full_name_ar}`,
+                  code: emp.code,
+                }))}
+            />
             <label className="field">
               <span>المبلغ *</span>
               <input type="number" step="0.01" min="0" value={singleAmount}

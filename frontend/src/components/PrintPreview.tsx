@@ -424,6 +424,12 @@ export function PrintPreview({
   // التاريخ المحلي لا UTC: بين منتصف الليل والثانية صباحًا بتوقيت القاهرة
   // يكون تاريخ UTC لا يزال أمس، فكان المطبوع يحمل تاريخ أمس (toISOString).
   const today = printDate ?? fmtDateDMY(todayISO());
+  // ختم الوقت في الفوتر: تاريخ + ساعة الطباعة الفعلية (٢٤ ساعة).
+  const printStamp = `${today.replace(/\//g, "-")}   ${new Date().toLocaleTimeString("en-GB", {
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  })}`;
 
   return (
     <div className="erp-modal-backdrop" onClick={onClose}>
@@ -510,10 +516,6 @@ export function PrintPreview({
               {document ? <PrintContact company={document.company} /> : header ? <PrintContact company={header} /> : null}
             </div>
             <div className="print-title">{sheetTitle}</div>
-            <div className="print-date">
-              <span className="print-date-label">تاريخ الطباعة</span>
-              {today}
-            </div>
             {document?.qr_svg && (
               <div className="print-qr">
                 <img src={document.qr_svg} alt="رمز الفاتورة الإلكترونية" width={96} height={96} />
@@ -637,9 +639,9 @@ export function PrintPreview({
               <span>توقيع المدير: ______________</span>
             </div>
           )}
-          <div className="print-page-foot">
-            {sheetCompany || "شركتي"} — {reportBranch} — {sheetTitle}
-          </div>
+          {/* فوتر الورقة: التاريخ والساعة بس (قاعدة أحمد ٨:١٨ م) — بيانات
+              الشركة في الهيدر، ومفيش أي نص تاني هنا. */}
+          <div className="print-page-foot">{printStamp}</div>
           </>)}
         </div>
       </div>

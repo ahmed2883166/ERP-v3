@@ -22,7 +22,6 @@ export function ReportPrint({
   docType,
   title,
   period,
-  note,
   sections,
   paper = "a4",
   onClose,
@@ -31,7 +30,7 @@ export function ReportPrint({
   title: string;
   /** الفترة بالعربي، مثل «1 نوفمبر 2026 ← 30 نوفمبر 2026». */
   period?: string;
-  /** ملاحظة تُطبع تحت الجداول (شرح التقرير أو نطاقه). */
+  /** ملاحظة اختيارية — لم تعد تُطبع (فوتر الطباعة تاريخ وساعة بس، ٨:١٨ م). */
   note?: string;
   sections: ReportPrintSection[];
   paper?: PrintPaper;
@@ -107,7 +106,6 @@ export function ReportPrint({
           </table>
         </div>
       ))}
-      {note && <p className="muted small">{note}</p>}
     </PrintPreview>
   );
 }

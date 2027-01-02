@@ -137,6 +137,10 @@ export default function BonusRunsPage() {
   // في المسودة (سطر لكل موظف بمبلغ مختلف). الخادم يسمح بالإضافة والتعديل
   // في المسودة فقط، والإجمالي محسوب من السطور فلا يتضارب.
   const [lineAmounts, setLineAmounts] = useState<Record<number, string>>({});
+  // مبلغ لكل موظف (قرار أحمد ٢ يناير): بدل قيمة واحدة للكشف كله، كل سطر
+  // بمبلغه يُدخل في الجدول ويُرسل مع الكشف في `lines_input`.
+  const [perEmployeeAmounts, setPerEmployeeAmounts] = useState(false);
+  const [manualAmounts, setManualAmounts] = useState<Record<number, string>>({});
   const [newLineEmployee, setNewLineEmployee] = useState("");
   const [newLineAmount, setNewLineAmount] = useState("");
   // «مكافأة فردية»: سجل مكافأة لموظف واحد (EmployeeBonus) — نفس مكان
@@ -236,13 +240,31 @@ export default function BonusRunsPage() {
       setError("الحد الأقصى أقل من الحد الأدنى — راجع القيمتين.");
       return;
     }
+    // مبلغ لكل موظف: كل سطر بمبلغه، ولا يُقبل سطر بلا مبلغ موجب.
+    const manualLines: { employee: number; amount: number }[] = [];
+    if (perEmployeeAmounts) {
+      if (scope !== "list" || selected.length === 0) {
+        setError("المبلغ لكل موظف يحتاج قائمة موظفين محددة.");
+        return;
+      }
+      for (const id of selected) {
+        const amount = Number(manualAmounts[id] ?? "");
+        if (!Number.isFinite(amount) || amount <= 0) {
+          const emp = (employees.data ?? []).find((item) => item.id === id);
+          setError(`أدخل مبلغًا أكبر من صفر للموظف ${emp?.full_name_ar ?? id}.`);
+          return;
+        }
+        manualLines.push({ employee: id, amount });
+      }
+    }
     setError(null);
     void run(async () => {
       await apiPost("/hr/bonus-runs/", {
         title, component: Number(component), scope,
         department: scope === "department" ? Number(department) : null,
         employees: scope === "list" ? selected : [],
-        calculation, value: Number(value),
+        ...(perEmployeeAmounts ? { calculation: "fixed", value: 0, lines_input: manualLines } : {}),
+        ...(perEmployeeAmounts ? {} : { calculation, value: Number(value) }),
         days: calculation === "days" ? Number(days || 0) : 0,
         min_value: minValue ? Number(minValue) : null,
         min_type: minType,
@@ -252,6 +274,7 @@ export default function BonusRunsPage() {
         target_period_end: targetEnd || null,
       });
       setTitle(""); setValue(""); setDays(""); setSelected([]); setTargetStart(""); setTargetEnd("");
+      setManualAmounts({}); setPerEmployeeAmounts(false);
       setMinValue(""); setMaxValue("");
       // الشاشتان منفصلتان: بعد الحفظ نرجع للقائمة.
       navigate("/hr/bonus-runs");
@@ -304,7 +327,15 @@ export default function BonusRunsPage() {
                 </small>
               </label>
             )}
-            <label className="field"><span>القيمة *</span><input type="number" step="0.01" min="0" value={value} onChange={(e) => setValue(e.target.value)} required /></label>
+            <label className="field"><span>مبلغ لكل موظف</span>
+              <input type="checkbox" checked={perEmployeeAmounts}
+                aria-label="مبلغ لكل موظف"
+                onChange={(e) => setPerEmployeeAmounts(e.target.checked)} />
+              <small className="muted">كل سطر بمبلغه في جدول الموظفين بدل قيمة واحدة للكشف.</small>
+            </label>
+            {!perEmployeeAmounts && (
+              <label className="field"><span>القيمة *</span><input type="number" step="0.01" min="0" value={value} onChange={(e) => setValue(e.target.value)} required /></label>
+            )}
             {/* حدود المكافأة والفترة المستهدفة ثانوية: الفورم كان ٩ حقول في
                 صف واحد. الأساسي (العنوان · العنصر · النطاق · طريقة الاحتساب
                 · القيمة) ظاهر دايمًا، والباقي ورا «خيارات إضافية» (٢ يناير). */}
@@ -390,7 +421,9 @@ export default function BonusRunsPage() {
                 return amount;
               };
               const selectedEmployees = all.filter((emp) => selected.includes(emp.id));
-              const totalSelected = selectedEmployees.reduce((total, emp) => total + amountOf(emp), 0);
+              const amountFor = (emp: Employee) =>
+                perEmployeeAmounts ? Number(manualAmounts[emp.id] || 0) : amountOf(emp);
+              const totalSelected = selectedEmployees.reduce((total, emp) => total + amountFor(emp), 0);
               const toggle = (id: number) =>
                 setSelected((ids) => (ids.includes(id) ? ids.filter((x) => x !== id) : [...ids, id]));
               return (
@@ -503,7 +536,23 @@ export default function BonusRunsPage() {
                               key: "amount",
                               header: "المبلغ",
                               numeric: true,
-                              render: (emp: Employee) => fmtMoney(amountOf(emp)),
+                              render: (emp: Employee) =>
+                                perEmployeeAmounts ? (
+                                  <input
+                                    type="number"
+                                    min="0"
+                                    step="0.01"
+                                    style={{ width: "7rem" }}
+                                    aria-label={`مبلغ ${emp.full_name_ar}`}
+                                    value={manualAmounts[emp.id] ?? ""}
+                                    placeholder={fmtMoney(amountOf(emp))}
+                                    onChange={(e) =>
+                                      setManualAmounts((rows) => ({ ...rows, [emp.id]: e.target.value }))
+                                    }
+                                  />
+                                ) : (
+                                  fmtMoney(amountOf(emp))
+                                ),
                             },
                           ]),
                     ]}

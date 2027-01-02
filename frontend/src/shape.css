@@ -203,6 +203,13 @@
    الاسم حتى يُقطع حرفًا حرفًا (كان ٨ أعمدة تتقاسم عرض البطاقة الضيّقة). */
 .invoice-lines-table col.erp-table-col--stock { width: 7.5rem; }
 .invoice-lines-table col.erp-table-col--unit { width: 6rem; }
+/* جدول الموظفين في المكافأة (طلب أحمد ٧:٢٠ م): خانة الموظف بعرض ثابت
+   معقول، وعمود المبلغ وعمود الحذف ياخدوا باقي العرض، والصف يبان مدمج. */
+.bonus-employees-table { max-width: 44rem; }
+.bonus-employees-table col.erp-table-col--serial { width: 3rem; }
+.bonus-employees-table col.erp-table-col--employee { width: 300px; }
+.bonus-employees-table col.erp-table-col--amount { width: auto; }
+.bonus-employees-table col.erp-table-col--action { width: 4rem; }
 .invoice-lines-table .invoice-product-cell { white-space: normal; min-width: 0; }
 .invoice-lines-table .invoice-product-control select { text-overflow: ellipsis; }
 .invoice-lines-table .invoice-product-meta {

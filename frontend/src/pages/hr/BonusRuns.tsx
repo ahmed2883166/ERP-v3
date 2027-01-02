@@ -601,6 +601,7 @@ export default function BonusRunsPage() {
                       label="الموظفون في المكافأة"
                       className="bonus-employees-table"
                       columns={[
+                        { key: "serial", label: "#" },
                         { key: "employee", label: "الموظف" },
                         { key: "amount", label: "المبلغ" },
                         { key: "action", label: "حذف" },
@@ -608,13 +609,14 @@ export default function BonusRunsPage() {
                     >
                       {visible.length === 0 ? (
                         <tr>
-                          <td colSpan={3} className="muted">
+                          <td colSpan={4} className="muted">
                             لا أسماء مطابقة للفلتر.
                           </td>
                         </tr>
                       ) : (
-                        visible.map((row) => (
+                        visible.map((row, position) => (
                           <tr key={row.index}>
+                            <td className="num muted">{position + 1}</td>
                             <td>
                               <SearchSelect
                                 bare
@@ -629,7 +631,9 @@ export default function BonusRunsPage() {
                                   .map((emp) => ({
                                     value: String(emp.id),
                                     label: emp.full_name_ar,
-                                    code: emp.code,
+                                    // الكود مخفي في الخانة (طلب أحمد ٧:٢١ م)
+                                    // لكنه لسه بيتلقط في البحث عبر extra.
+                                    extra: emp.code,
                                   }))}
                               />
                             </td>
